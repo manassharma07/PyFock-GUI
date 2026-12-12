@@ -1,6 +1,9 @@
-"""Reusable helpers for the Streamlit geometry-optimization page."""
+"""Geometry optimization with PyFock forces and ASE optimizers, for the Home page."""
 
 from io import StringIO
+from pathlib import Path
+import tempfile
+import time
 
 import numpy as np
 from ase.calculators.singlepoint import SinglePointCalculator
@@ -19,6 +22,8 @@ from ase.optimize import (
 
 
 MAX_OPTIMIZATION_CYCLES = 10
+MAX_BASIS_FUNCTIONS = 120
+EV_PER_HARTREE = 27.211386245988
 
 OPTIMIZERS = {
     "BFGS": BFGS,
@@ -78,6 +83,106 @@ def atoms_to_xyz(atoms):
     return buffer.getvalue()
 
 
+def calculator_options(settings, directory):
+    """PyFockCalculator keyword arguments for the GUI's settings dict."""
+    options = {
+        "functional": settings["xc_functional"],
+        "basis": settings["basis_set"],
+        "auxbasis": settings["auxbasis"].strip() or None,
+        "charge": 0,
+        "ncores": int(settings["ncores"]),
+        "DF": settings["xc_functional"] != "HF",
+        "save_ao_values": True,
+        "sao": bool(settings["use_sao_basis"]),
+        "conv_crit": float(settings["conv_crit"]),
+        "max_itr": int(settings["max_iterations"]),
+        "gridsLevel": int(settings["grid_level"]),
+        "dmat_guess_method": settings["initial_guess"],
+        "directory": str(directory),
+        # One process for all steps: no Python start-up and imports per step.
+        "run_in_process": True,
+    }
+    dispersion = settings.get("dispersion")
+    if dispersion:
+        options["dispersion"] = True
+        options["dispersion_kwargs"] = {"xc": dispersion["method"], "damping": dispersion["version"],
+                                        "atm": bool(dispersion["atm"])}
+    if settings.get("use_gpu"):
+        options["use_gpu"] = True
+    return options
+
+
+def run_optimization(settings, on_step=None):
+    """Relax settings["xyz_content"] with PyFock energies and forces and an ASE optimizer.
+
+    settings: the SCF settings of the Home page plus optimizer, fmax (eV/Å), max_cycles and
+    use_gpu (only honoured when the caller found a GPU). on_step(records) is called after every
+    optimization cycle with the list of rows recorded so far.
+    """
+    from ase.io import read
+    from pyfock import Basis, Mol, PyFockCalculator
+
+    if settings["optimizer"] not in OPTIMIZERS:
+        raise ValueError("Unsupported optimizer: %s" % settings["optimizer"])
+    if not settings["auxbasis"].strip() and settings["xc_functional"] != "HF":
+        raise ValueError("Please provide an auxiliary basis for a density-fitted DFT calculation.")
+    start = read(StringIO(settings["xyz_content"].strip() + "\n"), format="xyz")
+    if int(np.sum(start.numbers)) % 2:
+        raise ValueError("This molecule has an odd number of electrons. PyFock in this GUI runs neutral, "
+                         "closed-shell molecules only.")
+    max_cycles = int(settings["max_cycles"])
+    started_at = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="pyfock_geometry_opt_") as run_dir:
+        run_path = Path(run_dir)
+        input_path = run_path / "molecule.xyz"
+        input_path.write_text(settings["xyz_content"].strip() + "\n", encoding="utf-8")
+        mol = Mol(coordfile=str(input_path), charge=0)
+        basis = Basis(mol, {"all": Basis.load(mol=mol, basis_name=settings["basis_set"])})
+        basis_functions = int(basis.bfs_nao)
+        if basis_functions > MAX_BASIS_FUNCTIONS:
+            raise ValueError(f"This system has {basis_functions} basis functions; the hosted limit is "
+                             f"{MAX_BASIS_FUNCTIONS}. Use a smaller molecule or basis set, or run the GUI locally.")
+
+        atoms = start.copy()
+        atoms.calc = PyFockCalculator(**calculator_options(settings, run_path / "calculation"))
+        optimizer_log = StringIO()
+        optimizer = OPTIMIZERS[settings["optimizer"]](atoms, logfile=optimizer_log)
+        frames, records = [], []
+
+        def record():
+            frame, energy, forces = snapshot_with_results(atoms)
+            frames.append(frame)
+            records.append({
+                "Cycle": int(optimizer.get_number_of_steps()),
+                "Energy (eV)": energy,
+                "Maximum Force (eV/Å)": maximum_force(forces),
+                "SCF Iterations": atoms.calc.pyfock_results.get("niter"),
+            })
+            if on_step is not None:
+                on_step(records)
+
+        optimizer.attach(record, interval=1)
+        converged = bool(optimizer.run(fmax=float(settings["fmax"]), steps=max_cycles))
+        if not frames:
+            record()
+        force_method = atoms.calc.pyfock_results.get("force_method_used", "unknown")
+    final = frames[-1]
+    return {
+        "basis_functions": basis_functions,
+        "converged": converged,
+        "elapsed": time.perf_counter() - started_at,
+        "force_method": force_method,
+        "frames": [{"positions": frame.get_positions().copy(), "energy_ev": float(frame.get_potential_energy()),
+                    "forces_ev": np.asarray(frame.get_forces(), dtype=float).copy()} for frame in frames],
+        "symbols": final.get_chemical_symbols(),
+        "records": records,
+        "optimized_xyz": atoms_to_xyz(final),
+        "optimized_extxyz": frames_to_extxyz([final]),
+        "trajectory_extxyz": frames_to_extxyz(frames),
+        "optimizer_log": optimizer_log.getvalue(),
+    }
+
+
 def build_reproduction_script(
     xyz_content,
     optimizer_name,
@@ -92,6 +197,8 @@ def build_reproduction_script(
     initial_guess,
     ncores=1,
     max_cycles=MAX_OPTIMIZATION_CYCLES,
+    dispersion=None,
+    use_gpu=False,
 ):
     """Build a standalone PyFock + ASE script matching the page settings."""
     if optimizer_name not in OPTIMIZERS:
@@ -99,6 +206,18 @@ def build_reproduction_script(
 
     xyz_text = xyz_content.strip().replace('\\', '\\\\').replace('"', '\\"')
     use_density_fitting = functional != "HF"
+    extra_options = ""
+    if dispersion:
+        extra_options += (
+            "    # DFT-D3 dispersion correction (needs: pip install dftd3)\n"
+            f"    dispersion=True,\n    dispersion_kwargs={{'xc': {dispersion['method']!r}, "
+            f"'damping': {dispersion['version']!r}, 'atm': {bool(dispersion['atm'])!r}}},\n"
+        )
+    if use_gpu:
+        extra_options += (
+            "    # Run every SCF and gradient on an NVIDIA GPU (needs CuPy, e.g. pip install cupy-cuda12x)\n"
+            "    use_gpu=True,\n"
+        )
     return f'''# PyFock geometry optimization generated by PyFock GUI
 import os
 
@@ -142,6 +261,8 @@ atoms.calc = PyFockCalculator(
     max_itr={int(scf_max_iterations)},
     gridsLevel={int(grid_level)},
     dmat_guess_method={initial_guess!r},
+{extra_options}    # Keep all steps in this process: no Python start-up and imports per step.
+    run_in_process=True,
     directory="pyfock_geometry_optimization",
 )
 

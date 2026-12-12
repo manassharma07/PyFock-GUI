@@ -17,7 +17,7 @@ H 0.000000 -0.755453 -0.471161
 
 
 def payload(html):
-    data = re.search(r"var D = (\{.*?\});\n", html, re.S).group(1)
+    data = re.search(r"var EMBEDDED = (\{.*?\});\n", html, re.S).group(1)
     return json.loads(data.replace("<\\/", "</"))
 
 
@@ -54,7 +54,7 @@ class MolViewerTest(unittest.TestCase):
         self.assertNotIn("http://", html)
         self.assertNotIn("https://", html)
         self.assertNotIn("<script src", html)
-        self.assertNotIn("__DATA__", html)
+        self.assertNotIn(mol_viewer.PAYLOAD_MARKER, html)
 
     def test_arrows_and_labels(self):
         atoms = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.74]])
@@ -102,6 +102,34 @@ class MolViewerTest(unittest.TestCase):
         self.assertEqual(len(data["key"]), 16)  # remembers the view for this structure
         self.assertEqual(data["focus"], "mo-0")
         self.assertEqual(data["atoms"]["sym"], ["O"])
+
+    def test_trajectory_frames_and_per_frame_layers(self):
+        start = Atoms("H2O", positions=[[0.0, 0.8, -0.5], [0.0, -0.8, -0.5], [0.0, 0.0, 0.1]])
+        final = Atoms("H2O", positions=[[0.0, 0.76, -0.47], [0.0, -0.76, -0.47], [0.0, 0.0, 0.12]])
+        frames = [{"positions": start.positions, "label": "start"}, {"positions": final.positions, "label": "optimized"}]
+        per_frame = [{"arrows": [{"start": [0, 0, 0], "end": [0, 0, 1]}]}, {"arrows": []}]
+        data = payload(mol_viewer.scene_html(final, toolbar=True, frames=frames,
+                                             layers=[{"id": "forces", "label": "Forces", "frames": per_frame}]))
+        self.assertEqual(len(data["frames"]), 2)
+        self.assertEqual(data["home"], 1)
+        self.assertEqual(data["frame"], 1)
+        self.assertEqual(data["frames"][0]["label"], "start")
+        self.assertEqual(sorted(map(tuple, data["frames"][0]["bonds"])), [(0, 2), (1, 2)])
+        self.assertEqual(len(data["layers"][0]["frames"]), 2)
+        self.assertEqual(data["layers"][0]["frames"][0]["arrows"][0]["end"], [0.0, 0.0, 1.0])
+        self.assertFalse(data["editable"])  # an embedded page cannot hand edits back
+        with self.assertRaises(ValueError):
+            mol_viewer.scene_payload(final, frames=[{"positions": [[0, 0, 0]]}, {"positions": [[0, 0, 1]]}])
+
+    def test_editable_payload_lists_elements(self):
+        atoms = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.74]])
+        data = mol_viewer.scene_payload(atoms, toolbar=True, editable=True, atom_colors=["#112233", "#445566"])
+        self.assertTrue(data["editable"])
+        self.assertEqual(data["elements"]["O"][0], "#ff0d0d")
+        self.assertIn("Xe", data["elements"])
+        self.assertEqual(data["atoms"]["color"], ["#112233", "#445566"])
+        self.assertEqual(len(data["atoms"]["cov"]), 2)
+        self.assertNotIn("frames", data)
 
 
 if __name__ == "__main__":

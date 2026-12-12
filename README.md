@@ -21,7 +21,11 @@ Try PyFock GUI instantly without local installation:
 
 ### Computational Capabilities
 
-Run Kohn-Sham DFT and HF calculations with density fitting, DIIS convergence, selectable CAO/SAO basis representation, native PyFock grids (levels 0–5), selectable SANO or core initial guesses, and optional PySCF energy comparison. For HF, PySCF comparison uses RIHF rather than a DFT calculation.
+Run Kohn-Sham DFT and HF calculations with density fitting, DIIS convergence, selectable CAO/SAO basis representation, native PyFock grids (levels 0–5), selectable SANO or core initial guesses, optional DFT-D3 dispersion (BJ or zero damping, optional three-body term), and optional PySCF energy comparison. For HF, PySCF comparison uses RIHF rather than a DFT calculation.
+
+A **GPU** switch writes the downloadable scripts for an NVIDIA GPU (`use_gpu=True`). Calculations inside the app use the GPU only where CuPy finds one; otherwise (as on the hosted app) they run on the CPU and the results say so.
+
+The **FDE and subsystem DFT** page splits a molecular cluster into fragments: frozen-density embedding solves an active fragment in the frozen density of the rest (with optional freeze-and-thaw cycles, a different environment functional and a downloadable embedding potential), and subsystem DFT relaxes all fragments together. Both offer the kinetic-energy functionals PyFock implements, the Harris step, and a Kohn–Sham calculation of the whole system for comparison.
 
 ### XC Functionals
 
@@ -38,15 +42,15 @@ LibXC is not required for the GUI functional list above.
 
 ### Visualization
 
-Interactive 3D structure viewing with a small built-in WebGL viewer that follows the light or dark theme and needs no internet connection. After SCF, request HOMO/LUMO plots, any molecular orbital, or electron density cubes. Cube generation is off by default; changing isosurfaces or opacity reuses generated cubes.
+Interactive 3D structure viewing with a small built-in WebGL viewer (`mol_viewer.py` and `mol_viewer_frontend/index.html`, no JavaScript libraries) that follows the light or dark theme and needs no internet connection. Forces, the dipole, orbital and density surfaces and geometry-optimization trajectories share one view, with buttons for display style, labels, layers, surfaces (live isovalue and opacity), frames (step, scrub, play), spin, reset, PNG and XYZ export. Clicking atoms measures distances, angles and dihedrals; on the Home page selected atoms can also be deleted or replaced by another element (with undo), and the edited structure becomes the molecule.
 
 ### Geometry Optimization
 
-The Geometry Optimization page couples PyFock energies and forces to ASE optimizers including BFGS, BFGSLineSearch, LBFGS, LBFGSLineSearch, FIRE, FIRE2, GPMin, MDMin, and ODE12r. It shows the optimized structure and convergence history, and exports both the final structure and the full trajectory as extXYZ with energy and forces retained at every frame. The hosted app limits each run to 10 optimization cycles and 120 basis functions; local runs can increase these limits in the generated reproduction script.
+Choose **Optimize geometry** as the task on the Home page to couple PyFock energies and forces to ASE optimizers including BFGS, BFGSLineSearch, LBFGS, LBFGSLineSearch, FIRE, FIRE2, GPMin, MDMin, and ODE12r. Progress is shown live; afterwards the optimized structure becomes the molecule, its energy and any requested properties are computed there, and the 3D view holds the whole path with per-frame forces. The Optimization tab shows the convergence history and exports the final structure (XYZ, extXYZ), the full trajectory as extXYZ with energy and forces at every frame, and a reproduction script. The hosted app limits each run to 10 optimization cycles and 120 basis functions; local runs can increase these limits in the generated reproduction script.
 
 ### Input/Output
 
-Choose from preconfigured example molecules or paste custom XYZ coordinates. The GUI can download HOMO, LUMO, density cube files, and a generated Python script that reproduces the PyFock calculation.
+Choose from preconfigured example molecules, paste or upload XYZ coordinates, or import a compound from PubChem by name, CID or SMILES (its 3D conformer, or a rough 3D structure lifted from the 2D drawing when PubChem has no conformer; needs internet access). The GUI can download HOMO, LUMO, density cube files, and a generated Python script that reproduces the PyFock calculation.
 
 ### Key Advantages
 
@@ -97,9 +101,9 @@ Select an example molecule or paste custom XYZ coordinates. Choose the basis set
 
 Analytical forces reuse a converged, density-fitted pure-DFT result. The current PyFock backend requires additional SCF calculations for numerical HF/hybrid forces, so these are unavailable in the post-SCF force action. Changing any initial DFT setting clears the previous SCF results, input script, output log, and derived properties; run SCF again to obtain results for the new settings. Display-only changes retain saved results. Reloading or closing the session loses the saved calculation.
 
-**DFT Studio** (second entry in the page navigation) offers the same workflow redesigned around one interactive 3D view: setup sits beside the view, results are in tabs (Summary, Orbitals, Convergence, Forces, Dipole, Benchmark, Data, History, Learn), and forces, the dipole and orbital or density surfaces all appear in the same view, whose own buttons switch layers, surfaces, display style, atom labels, isovalue and opacity and save a PNG. It adds `.xyz` upload, computing properties in the same run as the SCF, energy units, a clickable orbital-level diagram, a session history for comparing settings, a results JSON download and short explanations of the theory. The page works on desktops, tablets and phones; the classic layout above remains the Home page.
+The Home page, **DFT using PyFock**, is built around one interactive 3D view: setup sits beside the view, and results are in tabs (Summary, Optimization, Orbitals, Convergence, Forces, Dipole, Benchmark, Data, History, Learn). Properties can be computed in the same run as the SCF, energies shown in several units, orbitals picked on a clickable level diagram, runs compared in a session history, and all results downloaded as JSON; the Learn tab explains the theory behind each step. The page works on desktops, tablets and phones.
 
-For a geometry relaxation, open **Geometry Optimization** in the page navigation, select the PyFock DFT settings and an ASE optimizer, set the maximum-force convergence criterion, and start the run. The page displays the final coordinates and an energy/force convergence plot, and provides optimized-geometry, extXYZ trajectory, and reproduction-script downloads.
+For a geometry relaxation, choose **Optimize geometry** under *3 · Run*, pick an ASE optimizer and the maximum-force criterion, and start the run. Properties ticked under *Then compute at the optimized structure* are computed after the relaxation; **Restore starting structure** in the Optimization tab brings the original structure back.
 
 ### Example Calculation
 
@@ -185,7 +189,7 @@ The default auxiliary basis in the GUI is `def2-universal-jfit`.
 
 ## Technology Stack
 
-Backend powered by [PyFock](https://github.com/manassharma07/PyFock). Frontend built with [Streamlit](https://streamlit.io/). Molecular visualization uses the GUI's own dependency-free WebGL viewer (`mol_viewer.py`). Optional energy comparison uses [PySCF](https://pyscf.org/). Structure parsing uses [ASE](https://wiki.fysik.dtu.dk/ase/).
+Backend powered by [PyFock](https://github.com/manassharma07/PyFock). Frontend built with [Streamlit](https://streamlit.io/). Molecular visualization uses the GUI's own dependency-free WebGL viewer (`mol_viewer.py`, `mol_viewer_frontend/`). Molecules can be imported from [PubChem](https://pubchem.ncbi.nlm.nih.gov/). D3 dispersion uses [simple-dftd3](https://github.com/dftd3/simple-dftd3) through PyFock. Optional energy comparison uses [PySCF](https://pyscf.org/). Structure parsing uses [ASE](https://wiki.fysik.dtu.dk/ase/).
 
 ## Documentation
 

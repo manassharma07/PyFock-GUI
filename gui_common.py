@@ -1,5 +1,6 @@
 import base64
 import functools
+import html
 from pathlib import Path
 
 import streamlit as st
@@ -12,6 +13,7 @@ CHEMRXIV_DOI = "https://doi.org/10.1021/acs.jpca.6c03727"
 CHEMRXIV_URL = f"https://pubs.acs.org/jpcafh/article/doi/10.1021/acs.jpca.6c03727/5298372/PyFock-A-Just-In-Time-Compiled-Gaussian-Basis-DFT"
 
 
+PYFOCK_ICON = Path(__file__).resolve().parent / "logo_pyfock_icon.png"  # the image part of the logo
 LOGO_TEXT_LIGHT_THEME = "#04214e"  # navy of the "PyFock" lettering in the square brand logo
 LOGO_TEXT_MASK = Path(__file__).resolve().parent / "logo_pyfock_text_mask.png"
 
@@ -19,6 +21,26 @@ LOGO_TEXT_MASK = Path(__file__).resolve().parent / "logo_pyfock_text_mask.png"
 @functools.lru_cache(maxsize=1)
 def _logo_text_mask_uri():
     return "data:image/png;base64," + base64.b64encode(LOGO_TEXT_MASK.read_bytes()).decode("ascii")
+
+
+@functools.lru_cache(maxsize=1)
+def _icon_uri():
+    return "data:image/png;base64," + base64.b64encode(PYFOCK_ICON.read_bytes()).decode("ascii")
+
+
+def page_title(title):
+    """A page heading with the PyFock logo's image in front instead of an emoji."""
+    st.markdown(
+        f"""
+        <style>
+          .pf-title {{ display: flex; align-items: center; gap: 0.65rem; margin: 0; padding: 0.25rem 0 0.4rem 0; }}
+          .pf-title img {{ height: 2.7rem; width: auto; flex: 0 0 auto; }}
+          @media (max-width: 640px) {{ .pf-title img {{ height: 2.1rem; }} }}
+        </style>
+        <h1 class="pf-title"><img src="{_icon_uri()}" alt="">{html.escape(title)}</h1>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 def set_logo_text_color_css():
@@ -35,6 +57,8 @@ def set_logo_text_color_css():
         <style>
             [data-testid="stLogoLink"] {{ position: relative; display: block; width: fit-content; line-height: 0; }}
             [data-testid="stLogoLink"] img {{ display: block; margin: 4px 8px 4px 0 !important; }}
+            /* A little larger than Streamlit's "large" logo in the sidebar. */
+            [data-testid="stSidebarHeader"] [data-testid="stLogoLink"] img {{ height: 2.55rem !important; max-width: 15rem; }}
             [data-testid="stLogoLink"]::after {{
                 content: ""; position: absolute; inset: 4px 8px 4px 0; pointer-events: none;
                 background-color: #ffffff;
@@ -149,7 +173,10 @@ def render_sidebar():
     st.sidebar.markdown(
         """
 * Run DFT in your browser
-* Optimize molecular geometries with ASE
+* Optimize geometries and replay the trajectory
+* Import molecules from PubChem, edit them in 3D
+* D3 dispersion, GPU-ready input scripts
+* Frozen-density embedding and subsystem DFT
 * Visualize HOMO, LUMO, density
 * Compare with PySCF
 * Download cube files, trajectories & scripts

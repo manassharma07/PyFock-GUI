@@ -1,4 +1,4 @@
-"""Option lists shared by the DFT pages (copied from the classic Home page, which keeps its own copy)."""
+"""Option lists shared by the DFT pages: molecules, functionals, basis sets, D3 and embedding options."""
 
 EXAMPLE_MOLECULES = {
     "Water": """3
@@ -227,7 +227,7 @@ BASIS_SETS = ["sto-3g", "sto-6g", "3-21G", "4-31G", "6-31G", "6-31+G", "6-31++G"
 # Order of the example molecules offered in the molecule picker ("Custom" means paste or upload).
 EXAMPLE_MOLECULE_CHOICES = ['Water', 'Acetone', 'Tetrahydrofuran', 'Pyrrole', 'Dimethyl Ether', 'Benzene', 'Carbon Dioxide', 'Hydrogen Peroxide', 'Formic Acid', 'Hydrogen Sulfide', 'Methane', 'AgCl', 'Cd dimer', 'Custom']
 
-# Teaching notes for the DFT Studio page: (family, rung on Jacob's ladder, one-line description).
+# Teaching notes for the Home page: (family, rung on Jacob's ladder, one-line description).
 FUNCTIONAL_INFO = {
     "LDA": ("LDA", 1, "Local density approximation: Slater exchange with VWN correlation, from the uniform electron gas."),
     "HF": ("Hartree–Fock", 0, "Exact (non-local) exchange and no correlation: the mean-field reference that DFT improves on."),
@@ -256,4 +256,91 @@ BASIS_INFO = {
     "cc-pvDZ": "Dunning's correlation-consistent double-ζ basis with polarization functions.",
     "def2-SVP": "Ahlrichs split-valence with polarization; effective core potentials replace inner electrons beyond Kr.",
     "def2-TZVP": "Ahlrichs triple-ζ valence with polarization: close to production quality, and larger.",
+}
+
+
+# Damping functions for which simple-dftd3 (the package PyFock's D3 correction uses) has parameters
+# for each functional, checked against dftd3 1.7.0. LDA and TASK have none.
+D3_DAMPING = {
+    "LDA": (), "HF": ("d3bj", "d3zero"), "PBE": ("d3bj", "d3zero"), "PBESOL": ("d3bj", "d3zero"),
+    "RPBE": ("d3bj", "d3zero"), "PW91": ("d3bj",), "BP86": ("d3bj", "d3zero"), "BLYP": ("d3bj", "d3zero"),
+    "B3LYP": ("d3bj", "d3zero"), "PBE0": ("d3bj", "d3zero"), "R2SCAN": ("d3bj",), "TPSS": ("d3bj", "d3zero"),
+    "M06L": ("d3zero",), "TASK": (),
+}
+D3_DAMPING_LABELS = {"d3bj": "Becke–Johnson, D3(BJ)", "d3zero": "zero damping, D3(0)"}
+
+# Frozen-density embedding and subsystem DFT
+EMBEDDING_EXAMPLES = {
+    "Water dimer": """6
+Water dimer (hydrogen bonded)
+O   -1.551007   0.114520   0.000000
+H   -1.934259   0.988994   0.000000
+H   -0.599677   0.040712   0.000000
+O    1.350625  -0.111469   0.000000
+H    1.680398  -0.373741  -0.758561
+H    1.680398  -0.373741   0.758561""",
+    "Water trimer": """9
+Water trimer (from a 20-molecule cluster)
+O      0.128589     0.700333    -0.789089
+H      0.383289     0.721333    -1.756289
+H     -0.571511     0.000333    -0.645089
+O      2.239389     0.955333     0.701911
+H      1.895389     0.787333     1.625911
+H      1.471189     1.136333     0.087911
+O     -1.518111    -1.326667     0.092911
+H     -1.596511    -1.894667     0.911911
+H     -2.431711    -1.079667    -0.230089""",
+    "Water tetramer": """12
+Water tetramer (from a 20-molecule cluster)
+O     -0.160400     0.271417     0.096008
+H      0.094300     0.292417    -0.871192
+H     -0.860500    -0.428583     0.240008
+O      1.950400     0.526417     1.587008
+H      1.606400     0.358417     2.511008
+H      1.182200     0.707417     0.973008
+O     -1.807100    -1.755583     0.978008
+H     -1.885500    -2.323583     1.797008
+H     -2.720700    -1.508583     0.655008
+O      0.673900     1.006417    -2.475692
+H      0.362800     1.488417    -3.294592
+H      1.564200     1.365417    -2.195592""",
+    "Water hexamer": """18
+Water hexamer (from a 20-molecule cluster)
+O     -0.451833     0.788344     0.605483
+H     -0.197133     0.809344    -0.361717
+H     -1.151933     0.088344     0.749483
+O      1.658967     1.043344     2.096483
+H      1.314967     0.875344     3.020483
+H      0.890767     1.224344     1.482483
+O     -2.098533    -1.238656     1.487483
+H     -2.176933    -1.806656     2.306483
+H     -3.012133    -0.991656     1.164483
+O      0.382467     1.523344    -1.966217
+H      0.071367     2.005344    -2.785117
+H      1.272767     1.882344    -1.686117
+O      1.488267    -1.393656     1.021483
+H      1.003467    -2.251856     0.852483
+H      0.825867    -0.667656     1.203483
+O      0.222267    -0.963656    -2.961917
+H      0.363167    -0.088656    -2.499517
+H     -0.405833    -0.837656    -3.729717""",
+}
+
+# Functionals PyFock's FDE and sDFT implement natively (LDA, GGA, meta-GGA and global hybrids).
+EMBEDDING_FUNCTIONALS = ["LDA", "PBE", "BLYP", "BP86", "PW91", "RPBE", "PBESOL", "TPSS", "R2SCAN", "B3LYP", "PBE0"]
+
+# Kinetic-energy functionals for the non-additive kinetic term (names PyFock's XC.kinetic accepts).
+KINETIC_FUNCTIONALS = {
+    "LC94": "PW91k (Lembarki–Chermette): the usual choice for embedding",
+    "TF": "Thomas–Fermi (local, the simplest)",
+    "TFVW": "Thomas–Fermi + full von Weizsäcker",
+    "GE2": "Second-order gradient expansion (TF + 1/9 vW)",
+    "APBEK": "APBE kinetic (PBE form)",
+    "REVAPBEK": "revAPBE kinetic (PBE form)",
+    "TW02": "Tran–Wesolowski 2002 (PBE form)",
+    "LLP": "Lee–Lee–Parr (B88 form)",
+    "THAKKAR": "Thakkar 1992",
+    "LKT": "Luo–Karasiev–Trickey",
+    "PG1": "Constantin et al. Pauli–Gaussian",
+    "VW": "von Weizsäcker only (exact for one orbital)",
 }

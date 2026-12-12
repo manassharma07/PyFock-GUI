@@ -22,3 +22,4 @@ dependencies:
       - llvmlite==0.50.0
       - ase
       - pandas
+      - dftd3==1.7.0   # D3 dispersion (simple-dftd3), used by PyFock's Dispersion module

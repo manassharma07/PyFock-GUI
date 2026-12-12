@@ -63,35 +63,75 @@ def case(name, fn):
         log(f"ok   {name} ({elapsed:.1f}s)")
 
 
-# --------------------------------------------------------------------------- Home (DFT)
-def home(molecule, basis, xc, ao="SAO", guess="sano", grid=3, forces=True, dipole=True, cubes=True):
-    at = page("Home.py")
-    widget(at, "selectbox", "Select example molecule or paste custom XYZ:").set_value(molecule)
-    widget(at, "selectbox", "Basis Set:").set_value(basis)
-    widget(at, "selectbox", "XC Functional:").set_value(xc)
-    widget(at, "selectbox", "AO Basis Type:").set_value(ao)
-    widget(at, "selectbox", "Initial Guess:").set_value(guess)
+# --------------------------------------------------------------------------- Home (DFT using PyFock)
+def home_setup(at, molecule, basis, xc, ao="SAO", guess="sano", grid=3, d3=False):
+    widget(at, "selectbox", "Molecule").set_value(molecule)
+    widget(at, "selectbox", "Basis set").set_value(basis)
+    widget(at, "selectbox", "Functional").set_value(xc)
+    widget(at, "radio", "Atomic orbitals").set_value(ao)
+    widget(at, "radio", "Initial guess").set_value(guess)
     at.run()
     if xc != "HF":
-        widget(at, "number_input", "Grid Level:").set_value(grid)
-        at.run()
-    widget(at, "button", "🚀 Run DFT Calculation").click()
+        widget(at, "slider", "Integration grid level").set_value(grid)
+    toggle = widget(at, "toggle", "D3 dispersion")
+    if not toggle.disabled:
+        toggle.set_value(d3)
     at.run()
-    if "scf_result" not in at.session_state:
+
+
+def home(molecule, basis, xc, ao="SAO", guess="sano", grid=3, forces=True, dipole=True, cubes=True, d3=False):
+    at = page("Home.py")
+    home_setup(at, molecule, basis, xc, ao, guess, grid, d3)
+    also = (["Forces"] if forces and xc not in NO_ANALYTIC_FORCES else []) + (["Dipole"] if dipole else []) \
+        + (["HOMO & LUMO", "Density"] if cubes else [])
+    widget(at, "button_group", "Also compute after the SCF").set_value(also)
+    at.run()
+    widget(at, "button", "Run SCF").click()
+    at.run()
+    if "ds_result" not in at.session_state:
         return problems(at) or ["SCF produced no result"]
-    if forces and xc not in NO_ANALYTIC_FORCES:
-        button = widget(at, "button", "Calculate forces")
-        if not getattr(button, "disabled", False):
-            button.click()
-            at.run()
-    if dipole:
-        widget(at, "button", "Calculate dipole moment").click()
-        at.run()
-    if cubes:
-        widget(at, "button", "Plot HOMO and LUMO").click()
-        at.run()
-        widget(at, "button", "Plot electron density").click()
-        at.run()
+    return problems(at)
+
+
+def geomopt(molecule, basis, xc, ao="SAO", guess="sano", cycles=2, optimizer="LBFGS", d3=False):
+    """A geometry optimization on the Home page; the SCF at the optimized structure follows."""
+    at = page("Home.py")
+    home_setup(at, molecule, basis, xc, ao, guess, d3=d3)
+    widget(at, "radio", "Task").set_value("Optimize geometry")
+    at.run()
+    widget(at, "selectbox", "Optimizer").set_value(optimizer)
+    widget(at, "number_input", "Max cycles").set_value(cycles)
+    widget(at, "button_group", "Then compute at the optimized structure").set_value([])
+    at.run()
+    widget(at, "button", "Optimize geometry").click()
+    at.run()
+    if "ds_opt" not in at.session_state:
+        return problems(at) or ["the optimization produced no result"]
+    return problems(at)
+
+
+# --------------------------------------------------------------------------- FDE and subsystem DFT
+def embedding(system, method, basis="sto-3g", xc="PBE", kedf="LC94", fat=0, harris=False, ao="CAO",
+              expansion="monomolecular", xc_env="Same", compare=True):
+    at = page("pages/1_FDE_and_Subsystem_DFT.py")
+    widget(at, "selectbox", "System").set_value(system)
+    widget(at, "radio", "Method").set_value(method)
+    at.run()
+    widget(at, "selectbox", "Functional").set_value(xc)
+    widget(at, "selectbox", "Basis set").set_value(basis)
+    widget(at, "selectbox", "Kinetic-energy functional").set_value(kedf)
+    widget(at, "radio", "Atomic orbitals").set_value(ao)
+    widget(at, "radio", "Basis expansion").set_value(expansion)
+    widget(at, "checkbox", "Harris step").set_value(harris)
+    widget(at, "checkbox", "Also run Kohn–Sham DFT of the whole system for comparison").set_value(compare)
+    if method == "FDE":
+        widget(at, "number_input", "Freeze-and-thaw cycles").set_value(fat)
+        widget(at, "selectbox", "Environment functional").set_value(xc_env)
+    at.run()
+    widget(at, "button", f"Run {method}").click()
+    at.run()
+    if "em_result" not in at.session_state:
+        return problems(at) or [f"{method} produced no result"]
     return problems(at)
 
 
@@ -137,22 +177,6 @@ def xc_grid(molecule, basis, functional, grid=3, points=1000):
     widget(at, "selectbox", "XC functional").set_value(functional)
     at.run()
     widget(at, "button", "Generate grid and evaluate XC").click()
-    at.run()
-    return problems(at)
-
-
-# --------------------------------------------------------------------------- Geometry optimization
-def geomopt(molecule, basis, xc, ao="SAO", guess="sano", cycles=2, optimizer="LBFGS"):
-    at = page("pages/Geometry_Optimization.py")
-    widget(at, "selectbox", "Select an example molecule or enter a custom XYZ:").set_value(molecule)
-    widget(at, "selectbox", "Basis Set:").set_value(basis)
-    widget(at, "selectbox", "XC Functional:").set_value(xc)
-    widget(at, "selectbox", "AO Basis Type:").set_value(ao)
-    widget(at, "selectbox", "Initial Guess:").set_value(guess)
-    widget(at, "selectbox", "Optimizer:").set_value(optimizer)
-    widget(at, "number_input", "Maximum Optimization Cycles:").set_value(cycles)
-    at.run()
-    widget(at, "button", "🚀 Optimize Geometry").click()
     at.run()
     return problems(at)
 
@@ -212,6 +236,27 @@ def main():
             case(f"xc Methane def2-SVP PBE grid {grid}",
                  lambda g=grid: xc_grid("Methane", "def2-SVP", "PBE exchange + correlation", grid=g, points=4000))
 
+    if run("fde"):
+        for method in ["FDE", "sDFT"]:
+            for xc in ["LDA", "PBE", "BLYP", "BP86", "PW91", "RPBE", "PBESOL", "TPSS", "R2SCAN", "B3LYP", "PBE0"]:
+                case(f"{method} Water trimer sto-3g {xc}", lambda m=method, xc=xc: embedding("Water trimer", m, xc=xc))
+            for kedf in ["TF", "TFVW", "GE2", "APBEK", "REVAPBEK", "TW02", "LLP", "THAKKAR", "LKT", "PG1", "VW"]:
+                case(f"{method} Water dimer sto-3g PBE {kedf}", lambda m=method, k=kedf: embedding("Water dimer", m, kedf=k, compare=False))
+            for basis in ["6-31G", "def2-SVP"]:
+                for ao in ["CAO", "SAO"]:
+                    case(f"{method} Water dimer {basis} PBE {ao} Harris",
+                         lambda m=method, b=basis, ao=ao: embedding("Water dimer", m, basis=b, ao=ao, harris=True))
+            case(f"{method} Water dimer sto-3g PBE supermolecular",
+                 lambda m=method: embedding("Water dimer", m, expansion="supermolecular", harris=True))
+        case("FDE Water tetramer sto-3g PBE 2 cycles", lambda: embedding("Water tetramer", "FDE", fat=2))
+        case("FDE Water trimer sto-3g PBE0 in PBE", lambda: embedding("Water trimer", "FDE", xc="PBE0", xc_env="PBE", fat=1))
+        case("sDFT Water hexamer 6-31G PBE", lambda: embedding("Water hexamer", "sDFT", basis="6-31G"))
+
+    if run("d3"):
+        for xc in ["PBE", "B3LYP", "TPSS", "M06L"]:
+            case(f"home Water def2-SVP {xc} D3", lambda xc=xc: home("Water", "def2-SVP", xc, d3=True, cubes=False))
+        case("geomopt Water sto-3g PBE D3", lambda: geomopt("Water", "sto-3g", "PBE", d3=True))
+
     if run("geomopt"):
         for xc in XC_ALL:
             case(f"geomopt Water sto-3g {xc}", lambda xc=xc: geomopt("Water", "sto-3g", xc))
@@ -220,10 +265,10 @@ def main():
                 case(f"geomopt Water def2-SVP PBE {ao} {guess}",
                      lambda ao=ao, g=guess: geomopt("Water", "def2-SVP", "PBE", ao=ao, guess=g))
         case("geomopt Water def2-SVP HF CAO", lambda: geomopt("Water", "def2-SVP", "HF", ao="CAO"))
-        for molecule in ["Silver chloride", "Cadmium dimer"]:
+        for molecule in ["AgCl", "Cd dimer"]:
             for xc in ["PBE", "R2SCAN", "HF"]:
                 case(f"geomopt {molecule} def2-SVP {xc}", lambda m=molecule, xc=xc: geomopt(m, "def2-SVP", xc))
-        case("geomopt Ethane 6-31G LDA", lambda: geomopt("Ethane", "6-31G", "LDA"))
+        case("geomopt Methane 6-31G LDA", lambda: geomopt("Methane", "6-31G", "LDA"))
 
     log(f"warm-up finished in {(time.perf_counter() - t0) / 60:.1f} min with {len(FAILURES)} failing case(s)")
     for name, issues in FAILURES:

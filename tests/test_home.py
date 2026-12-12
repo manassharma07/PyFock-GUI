@@ -1,0 +1,263 @@
+"""The Home page ("DFT using PyFock") with PyFock replaced by fakes, so the tests run in seconds."""
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import numpy as np
+from streamlit.testing.v1 import AppTest
+
+from calculation_workflow import build_input_script
+from dft_options import EXAMPLE_MOLECULES
+from geometry_optimization import build_reproduction_script
+from test_mol_viewer import synthetic_cube
+
+PAGE = "Home.py"
+
+
+def fake_scf(settings):
+    dft = SimpleNamespace(
+        converged=True, niter=3, Kinetic_energy=75.0, Nuc_energy=-198.0, J_energy=46.0, XC_energy=-8.9,
+        Nuclear_repulsion_energy=9.1, mo_occupations=np.array([2.0, 2.0, 2.0, 2.0, 2.0, 0.0, 0.0]),
+        mo_energies=np.array([-18.6, -0.9, -0.45, -0.3, -0.24, 0.05, 0.2]), scf_energies=[-76.0, -76.3, -76.35],
+        xc=settings["xc_functional"], exx_coef=0.25 if settings["xc_functional"] in ("PBE0", "B3LYP") else 0.0, isDF=True,
+    )
+    dispersion = -0.0012 if settings.get("dispersion") else 0.0
+    return dict(settings=dict(settings), dft=dft, mol=None, basis=SimpleNamespace(bfs_nao=7), dmat=np.eye(7),
+                energy=-76.35 + dispersion, elapsed=0.02, actions=[], cubes={}, forces=None, dipole=None, comparison=None,
+                log="SCF done", dispersion_energy=dispersion, ran_on_gpu=False)
+
+
+def fake_optimization(settings, on_step=None):
+    start = np.array([[0.0, 0.0, 0.2], [0.0, 0.9, -0.5], [0.0, -0.9, -0.5]])
+    final = np.array([[0.0, 0.0, 0.12], [0.0, 0.76, -0.47], [0.0, -0.76, -0.47]])
+    frames, records = [], []
+    for cycle, t in enumerate((0.0, 0.6, 1.0)):
+        positions = start + (final - start) * t
+        forces = (final - positions) * 2 + 1e-3
+        frames.append({"positions": positions, "energy_ev": -2070.0 - t, "forces_ev": forces})
+        records.append({"Cycle": cycle, "Energy (eV)": -2070.0 - t, "Maximum Force (eV/Å)": float(np.linalg.norm(forces, axis=1).max()),
+                        "SCF Iterations": 8})
+        if on_step:
+            on_step(records)
+    xyz = "3\nfinal\n" + "\n".join(f"{s} {x:.8f} {y:.8f} {z:.8f}" for s, (x, y, z) in zip("OHH", final)) + "\n"
+    return {"basis_functions": 7, "converged": True, "elapsed": 1.5, "force_method": "analytical", "frames": frames,
+            "symbols": ["O", "H", "H"], "records": records, "optimized_xyz": xyz, "optimized_extxyz": "ext",
+            "trajectory_extxyz": "traj", "optimizer_log": "LBFGS log"}
+
+
+class HomePageTest(unittest.TestCase):
+    def button(self, app, label):
+        return next(b for b in app.button if b.label == label)
+
+    def pills(self, app):
+        return next(p for p in app.button_group if p.label in ("Also compute after the SCF", "Then compute at the optimized structure"))
+
+    def test_full_workflow_in_one_view(self):
+        cube_text, _ = synthetic_cube()
+        with patch("calculation_workflow.run_scf", side_effect=fake_scf) as scf, \
+             patch("calculation_workflow.calculate_dipole", return_value=np.array([0.0, 0.0, 0.7])) as dipole, \
+             patch("calculation_workflow.calculate_forces", return_value=np.array([[0.0, 0.0, 0.02], [0.0, 0.01, -0.01], [0.0, -0.01, -0.01]])) as forces, \
+             patch("calculation_workflow.generate_cube", return_value=cube_text) as cube, \
+             patch("calculation_workflow.compare_energy", return_value={"energy": -76.3500004, "converged": True}) as pyscf:
+            app = AppTest.from_file(PAGE).run(timeout=60)
+            self.assertFalse(app.exception)
+            self.pills(app).set_value(["Dipole", "HOMO & LUMO"]).run()
+            self.button(app, "Run SCF").click().run()
+            self.assertFalse(app.exception, app.exception)
+            self.assertEqual(scf.call_count, 1)
+            self.assertNotIn("use_gpu", app.session_state.ds_result["settings"])
+            self.assertEqual(dipole.call_count, 1)
+            self.assertEqual(cube.call_count, 2)  # HOMO and LUMO
+            result = app.session_state.ds_result
+            self.assertEqual(result["cube_order"], [(4, 40), (5, 40)])
+            self.assertEqual(result["focus"], [5, 40])
+
+            self.button(app, "Compute forces").click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(forces.call_count, 1)
+            self.button(app, "Compare with PySCF").click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(pyscf.call_count, 1)
+            self.button(app, "Density").click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(cube.call_count, 3)
+            self.button(app, "HOMO & LUMO").click().run()  # already generated: no new cube files
+            self.assertEqual(cube.call_count, 3)
+            self.assertEqual(scf.call_count, 1)
+
+            kinds = [a["kind"] for a in app.session_state.ds_result["actions"]]
+            self.assertEqual(sorted(set(kinds)), ["comparison", "cube", "dipole", "forces"])
+            script = build_input_script(app.session_state.ds_result)
+            compile(script, "<download>", "exec")
+            for call in ("DFT_Grad(dft)", "get_dipole_moment", "write_density_cube", "write_orbital_cube"):
+                self.assertIn(call, script)
+            history = app.session_state.ds_history
+            self.assertEqual(len(history), 1)
+            self.assertEqual(history[0]["Task"], "SCF")
+            self.assertIsNotNone(history[0]["|μ| (D)"])
+            self.assertIsNotNone(history[0]["max |F| (Ha/Bohr)"])
+
+            next(w for w in app.selectbox if w.label == "Basis set").set_value("6-31G").run()
+            self.assertFalse(app.exception)
+            self.assertNotIn("ds_result", app.session_state)
+            self.assertEqual(len(app.session_state.ds_history), 1)
+
+    def test_failed_scf_shows_error_and_log(self):
+        def broken(settings):
+            print("partial output")
+            raise ValueError("This system has 130 basis functions; the hosted limit is 120.")
+        with patch("calculation_workflow.run_scf", side_effect=broken):
+            app = AppTest.from_file(PAGE).run(timeout=60)
+            self.button(app, "Run SCF").click().run()
+            self.assertFalse(app.exception)
+            self.assertTrue(any("hosted limit is 120" in e.value for e in app.error))
+            self.assertNotIn("ds_result", app.session_state)
+
+    def test_hybrid_skips_forces(self):
+        with patch("calculation_workflow.run_scf", side_effect=fake_scf), \
+             patch("calculation_workflow.calculate_forces") as forces:
+            app = AppTest.from_file(PAGE).run(timeout=60)
+            next(w for w in app.selectbox if w.label == "Functional").set_value("PBE0").run()
+            self.pills(app).set_value(["Forces"]).run()
+            self.button(app, "Run SCF").click().run()
+            self.assertFalse(app.exception)
+            forces.assert_not_called()
+            self.assertTrue(self.button(app, "Compute forces").disabled)
+
+    def test_failed_property_can_retry_without_losing_scf(self):
+        with patch("calculation_workflow.run_scf", side_effect=fake_scf) as scf, \
+             patch("calculation_workflow.calculate_dipole", side_effect=[RuntimeError("temporary failure"), np.zeros(3)]) as dipole:
+            app = AppTest.from_file(PAGE).run(timeout=60)
+            self.button(app, "Run SCF").click().run()
+            self.button(app, "Compute dipole moment").click().run()
+            self.assertFalse(app.exception)
+            self.assertTrue(any("temporary failure" in e.value for e in app.error))
+            self.assertEqual(app.session_state.ds_result["actions"], [])
+            self.button(app, "Compute dipole moment").click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(dipole.call_count, 2)
+            self.assertEqual(scf.call_count, 1)
+            self.assertEqual(app.session_state.ds_result["actions"], [{"kind": "dipole"}])
+
+    def test_geometry_optimization_then_properties_at_the_optimized_structure(self):
+        with patch("geometry_optimization.run_optimization", side_effect=fake_optimization) as optimize, \
+             patch("calculation_workflow.run_scf", side_effect=fake_scf) as scf, \
+             patch("calculation_workflow.calculate_dipole", return_value=np.array([0.0, 0.0, 0.7])) as dipole:
+            app = AppTest.from_file(PAGE).run(timeout=60)
+            next(r for r in app.radio if r.label == "Task").set_value("Optimize geometry").run()
+            self.assertEqual(next(w for w in app.selectbox if w.label == "Optimizer").value, "LBFGS")
+            self.pills(app).set_value(["Dipole"]).run()
+            self.button(app, "Optimize geometry").click().run()
+            self.assertFalse(app.exception, app.exception)
+            self.assertEqual(optimize.call_count, 1)
+            sent = optimize.call_args[0][0]
+            self.assertEqual((sent["optimizer"], sent["fmax"], sent["max_cycles"]), ("LBFGS", 0.02, 10))
+            self.assertFalse(sent["use_gpu"])
+            opt = app.session_state.ds_opt
+            # The optimized structure became the molecule, and the SCF and the dipole ran there.
+            self.assertEqual(app.session_state.ds_molecule, "Custom")
+            self.assertEqual(app.session_state.ds_xyz_custom, opt["final_xyz"])
+            self.assertIn("optimized with PyFock LDA/sto-3g", opt["final_xyz"].splitlines()[1])
+            self.assertEqual(scf.call_count, 1)
+            self.assertEqual(scf.call_args[0][0]["xyz_content"], opt["final_xyz"])
+            self.assertEqual(dipole.call_count, 1)
+            self.assertEqual([row["Task"] for row in app.session_state.ds_history], ["Optimization", "SCF"])
+            self.assertTrue(any(b.label == "Optimization script" for b in app.get("download_button")))
+            compile(build_reproduction_script(
+                xyz_content=opt["start_xyz"], optimizer_name="LBFGS", force_convergence=0.02, functional="PBE",
+                basis_set="sto-3g", auxiliary_basis="def2-universal-jfit", scf_convergence=1e-6, scf_max_iterations=20,
+                use_sao_basis=True, grid_level=3, initial_guess="sano",
+                dispersion={"method": "pbe", "version": "d3bj", "atm": False}, use_gpu=True), "<download>", "exec")
+
+            self.button(app, "Restore starting structure").click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.session_state.ds_molecule, "Water")
+            self.assertNotIn("ds_result", app.session_state)  # it belonged to the optimized structure
+            self.assertFalse(self.button(app, "Use optimized structure").disabled)
+            self.button(app, "Use optimized structure").click().run()
+            self.assertEqual(app.session_state.ds_xyz_custom, opt["final_xyz"])
+
+    def test_gpu_switch_changes_scripts_but_tells_the_run_used_the_cpu(self):
+        with patch("calculation_workflow.run_scf", side_effect=fake_scf) as scf, \
+             patch("calculation_workflow.gpu_status", return_value=(False, "CuPy is not installed")):
+            app = AppTest.from_file(PAGE).run(timeout=60)
+            next(t for t in app.toggle if t.label == "GPU").set_value(True).run()
+            self.assertTrue(any("run on the **CPU**" in c.value for c in app.caption))
+            self.button(app, "Run SCF").click().run()
+            self.assertFalse(app.exception)
+            self.assertTrue(scf.call_args[0][0]["use_gpu"])
+            self.assertNotIn("use_gpu", app.session_state.ds_result["settings"])
+            self.assertTrue(any("ran on the **CPU**" in i.value for i in app.info))
+            script = next(c for c in app.code if "from pyfock import" in c.value).value
+            self.assertIn("use_gpu=True", script)
+            compile(script, "<download>", "exec")
+            next(t for t in app.toggle if t.label == "GPU").set_value(False).run()
+            self.assertIn("ds_result", app.session_state)  # switching the GPU off keeps the results
+
+    def test_d3_dispersion(self):
+        with patch("calculation_workflow.run_scf", side_effect=fake_scf) as scf, \
+             patch("calculation_workflow.dftd3_available", return_value=True):
+            app = AppTest.from_file(PAGE).run(timeout=60)
+            self.assertTrue(next(t for t in app.toggle if t.label == "D3 dispersion").disabled)  # LDA has no D3 parameters
+            next(w for w in app.selectbox if w.label == "Functional").set_value("PBE").run()
+            next(t for t in app.toggle if t.label == "D3 dispersion").set_value(True).run()
+            self.button(app, "Run SCF").click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(scf.call_args[0][0]["dispersion"], {"method": "pbe", "version": "d3bj", "atm": False})
+            self.assertTrue(any(m.label == "D3 dispersion" for m in app.metric))
+            script = build_input_script(app.session_state.ds_result)
+            self.assertIn("dispersion='pbe'", script)
+            compile(script, "<download>", "exec")
+            next(w for w in app.selectbox if w.label == "Functional").set_value("M06L").run()  # zero damping only
+            self.button(app, "Run SCF").click().run()
+            self.assertEqual(scf.call_args[0][0]["dispersion"]["version"], "d3zero")
+
+    def test_d3_needs_the_dftd3_package(self):
+        with patch("calculation_workflow.dftd3_available", return_value=False):
+            app = AppTest.from_file(PAGE).run(timeout=60)
+            next(w for w in app.selectbox if w.label == "Functional").set_value("PBE").run()
+            self.assertTrue(next(t for t in app.toggle if t.label == "D3 dispersion").disabled)
+
+    def test_pubchem_import(self):
+        record = {"cid": 962, "title": "Water", "formula": "H2O", "dimension": "2D", "charge": 0, "natoms": 3,
+                  "xyz": "3\nWater (PubChem CID 962)\nO 0 0 0.1\nH 0 0.76 -0.47\nH 0 -0.76 -0.47\n"}
+        with patch("pubchem.fetch", return_value=record) as fetch:
+            app = AppTest.from_file(PAGE).run(timeout=60)
+            next(t for t in app.text_input if t.label == "Compound").set_value("test-water-962").run()  # Enter imports
+            self.assertFalse(app.exception)
+            fetch.assert_called_once_with("test-water-962", smiles=False)
+            self.assertEqual(app.session_state.ds_molecule, "Custom")
+            self.assertEqual(app.session_state.ds_xyz_custom, record["xyz"])
+            self.assertTrue(any("only a 2D drawing" in w.value for w in app.warning))
+
+    def test_pubchem_error_is_shown(self):
+        import pubchem
+        with patch("pubchem.fetch", side_effect=pubchem.PubChemError("PubChem found no compound for “zzz”.")):
+            app = AppTest.from_file(PAGE).run(timeout=60)
+            self.button(app, "Import from PubChem").click().run()  # nothing entered yet
+            self.assertTrue(any("Enter a compound name" in e.value for e in app.error))
+            next(t for t in app.text_input if t.label == "Compound").set_value("zzz-not-a-compound").run()
+            self.assertFalse(app.exception)
+            self.assertTrue(any("no compound" in e.value for e in app.error))
+            self.assertEqual(app.session_state.ds_molecule, "Water")
+
+    def test_scripts_cover_settings_and_requested_actions(self):
+        for functional in ["LDA", "HF", "B3LYP", "PBE0"]:
+            for dispersion in (None, {"method": functional.lower(), "version": "d3bj", "atm": True}):
+                for gpu in (False, True):
+                    result = fake_scf(dict(xyz_content=EXAMPLE_MOLECULES["Water"], basis_set="sto-3g", auxbasis="def2-universal-jfit",
+                                           xc_functional=functional, grid_level=3, initial_guess="core", conv_crit=1e-6,
+                                           max_iterations=20, ncores=1, use_sao_basis=True, dispersion=dispersion))
+                    for action in [None, {"kind": "dipole"}, {"kind": "forces"},
+                                   {"kind": "cube", "orbital": 0, "resolution": 30},
+                                   {"kind": "cube", "orbital": None, "resolution": 40},
+                                   {"kind": "comparison", "xc": functional}]:
+                        result["actions"] = [] if action is None else [action]
+                        script = build_input_script(result, use_gpu=gpu)
+                        compile(script, "<download>", "exec")
+                        self.assertEqual("use_gpu=True" in script, gpu)
+                        self.assertEqual("dft.dispersion_atm = True" in script, dispersion is not None)
+
+
+if __name__ == "__main__":
+    unittest.main()
