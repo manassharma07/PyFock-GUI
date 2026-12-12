@@ -1,3 +1,4 @@
+import numba_kernel_cache  # noqa: F401  (must run before numba/pyfock are imported)
 from collections import Counter
 from io import StringIO
 from pathlib import Path

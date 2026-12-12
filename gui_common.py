@@ -158,3 +158,8 @@ conda install -c conda-forge pylibxc -y
 
     st.sidebar.markdown("---")
     st.sidebar.markdown("*Pure Python • Numba JIT • GPU Ready*")
+    import numba_kernel_cache
+    if numba_kernel_cache.ACTIVE:
+        st.sidebar.caption("⚡ Precompiled Numba kernels loaded")
+    else:
+        st.sidebar.caption(f"Numba kernels compile on first use ({numba_kernel_cache.STATUS})")

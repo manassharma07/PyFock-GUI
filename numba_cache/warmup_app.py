@@ -1,0 +1,234 @@
+"""Click through every PyFock GUI page so Numba compiles (and caches) the kernels the app uses.
+
+Run this through build_cache.sh, which sets NUMBA_CACHE_DIR and NUMBA_CPU_NAME=generic first.
+It drives the real Streamlit pages with streamlit.testing.v1.AppTest, so the cached kernel
+signatures are exactly the ones the hosted app hits.
+"""
+import os
+import sys
+import time
+import traceback
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+os.chdir(ROOT)
+
+from streamlit.testing.v1 import AppTest  # noqa: E402
+
+TIMEOUT = 3 * 3600
+FAILURES = []
+
+XC_ALL = ["LDA", "HF", "PBE", "PBESOL", "RPBE", "PW91", "BP86", "BLYP", "B3LYP", "PBE0",
+          "R2SCAN", "TPSS", "M06L", "TASK"]
+NO_ANALYTIC_FORCES = {"HF", "B3LYP", "PBE0"}
+BASIS_ALL = ["sto-3g", "sto-6g", "3-21G", "4-31G", "6-31G", "6-31+G", "6-31++G", "cc-pvDZ",
+             "def2-SVP", "def2-TZVP"]
+
+
+def log(message):
+    print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
+
+
+def widget(at, kind, label, index=0):
+    matches = [w for w in getattr(at, kind) if w.label == label]
+    if len(matches) <= index:
+        raise LookupError(f"no {kind} labelled {label!r}")
+    return matches[index]
+
+
+def problems(at):
+    found = [str(e.value) for e in at.exception]
+    found += [str(e.value) for e in at.error]
+    return found
+
+
+def page(path):
+    at = AppTest.from_file(str(ROOT / path), default_timeout=TIMEOUT)
+    at.run()
+    return at
+
+
+def case(name, fn):
+    started = time.perf_counter()
+    try:
+        issues = fn() or []
+    except Exception:
+        issues = [traceback.format_exc()]
+    elapsed = time.perf_counter() - started
+    if issues:
+        FAILURES.append((name, issues))
+        log(f"FAIL {name} ({elapsed:.1f}s): {issues[0][:300]}")
+    else:
+        log(f"ok   {name} ({elapsed:.1f}s)")
+
+
+# --------------------------------------------------------------------------- Home (DFT)
+def home(molecule, basis, xc, ao="SAO", guess="sano", grid=3, forces=True, dipole=True, cubes=True):
+    at = page("Home.py")
+    widget(at, "selectbox", "Select example molecule or paste custom XYZ:").set_value(molecule)
+    widget(at, "selectbox", "Basis Set:").set_value(basis)
+    widget(at, "selectbox", "XC Functional:").set_value(xc)
+    widget(at, "selectbox", "AO Basis Type:").set_value(ao)
+    widget(at, "selectbox", "Initial Guess:").set_value(guess)
+    at.run()
+    if xc != "HF":
+        widget(at, "number_input", "Grid Level:").set_value(grid)
+        at.run()
+    widget(at, "button", "🚀 Run DFT Calculation").click()
+    at.run()
+    if "scf_result" not in at.session_state:
+        return problems(at) or ["SCF produced no result"]
+    if forces and xc not in NO_ANALYTIC_FORCES:
+        button = widget(at, "button", "Calculate forces")
+        if not getattr(button, "disabled", False):
+            button.click()
+            at.run()
+    if dipole:
+        widget(at, "button", "Calculate dipole moment").click()
+        at.run()
+    if cubes:
+        widget(at, "button", "Plot HOMO and LUMO").click()
+        at.run()
+        widget(at, "button", "Plot electron density").click()
+        at.run()
+    return problems(at)
+
+
+# --------------------------------------------------------------------------- Molecular integrals
+def integrals(molecule, basis, auxbasis="def2-universal-jkfit", sao=False, eri4=True):
+    at = page("pages/Molecular_Integrals.py")
+    widget(at, "selectbox", "Select example molecule or paste custom XYZ:").set_value(molecule)
+    widget(at, "selectbox", "Basis Set:", 0).set_value(basis)
+    widget(at, "selectbox", "Basis Set:", 1).set_value(auxbasis)
+    widget(at, "checkbox", "Convert to Spherical AOs (SAO)").set_value(sao)
+    for label in ["Overlap Integrals (S)", "Kinetic Energy Integrals (T)",
+                  "Nuclear Attraction Integrals (V)", "3-Center 2-Electron (3c2e)",
+                  "2-Center 2-Electron (2c2e)"]:
+        widget(at, "checkbox", label).set_value(True)
+    widget(at, "checkbox", "4-Center 2-Electron (ERI)").set_value(eri4)
+    at.run()
+    widget(at, "button", "🧮 Calculate Integrals").click()
+    at.run()
+    return problems(at)
+
+
+# --------------------------------------------------------------------------- Basis functions
+def basis_page(basis, molecule_label_prefix="Water"):
+    at = page("pages/Basis_Functions.py")
+    widget(at, "selectbox", "Basis set").set_value(basis)
+    select = widget(at, "selectbox", "Select molecule")
+    labels = [o for o in select.options if o.startswith(molecule_label_prefix)]
+    if labels:
+        select.set_value(labels[0])
+    at.run()
+    widget(at, "button", "Build basis object").click()
+    at.run()
+    return problems(at)
+
+
+# --------------------------------------------------------------------------- XC grid evaluation
+def xc_grid(molecule, basis, functional, grid=3, points=1000):
+    at = page("pages/XC_Functional_Grid_Evaluation.py")
+    widget(at, "selectbox", "Small molecule").set_value(molecule)
+    widget(at, "selectbox", "Basis set").set_value(basis)
+    widget(at, "slider", "Grid level").set_value(grid)
+    widget(at, "select_slider", "Evaluation points").set_value(points)
+    widget(at, "selectbox", "XC functional").set_value(functional)
+    at.run()
+    widget(at, "button", "Generate grid and evaluate XC").click()
+    at.run()
+    return problems(at)
+
+
+# --------------------------------------------------------------------------- Geometry optimization
+def geomopt(molecule, basis, xc, ao="SAO", guess="sano", cycles=2, optimizer="LBFGS"):
+    at = page("pages/Geometry_Optimization.py")
+    widget(at, "selectbox", "Select an example molecule or enter a custom XYZ:").set_value(molecule)
+    widget(at, "selectbox", "Basis Set:").set_value(basis)
+    widget(at, "selectbox", "XC Functional:").set_value(xc)
+    widget(at, "selectbox", "AO Basis Type:").set_value(ao)
+    widget(at, "selectbox", "Initial Guess:").set_value(guess)
+    widget(at, "selectbox", "Optimizer:").set_value(optimizer)
+    widget(at, "number_input", "Maximum Optimization Cycles:").set_value(cycles)
+    at.run()
+    widget(at, "button", "🚀 Optimize Geometry").click()
+    at.run()
+    return problems(at)
+
+
+def main():
+    only = set(sys.argv[1:])
+    run = lambda section: not only or section in only  # noqa: E731
+    t0 = time.perf_counter()
+
+    if run("home"):
+        for xc in XC_ALL:
+            case(f"home Water def2-SVP {xc} SAO", lambda xc=xc: home("Water", "def2-SVP", xc))
+        for xc in ["LDA", "PBE", "R2SCAN", "TPSS", "B3LYP", "HF"]:
+            case(f"home Water def2-SVP {xc} CAO", lambda xc=xc: home("Water", "def2-SVP", xc, ao="CAO"))
+        for xc in ["LDA", "PBE", "HF", "B3LYP"]:
+            case(f"home Water def2-SVP {xc} core guess",
+                 lambda xc=xc: home("Water", "def2-SVP", xc, guess="core", cubes=False))
+        for basis in BASIS_ALL:
+            for ao in ["SAO", "CAO"]:
+                case(f"home Water {basis} PBE {ao}", lambda b=basis, ao=ao: home("Water", b, "PBE", ao=ao))
+        for grid in [0, 1, 2, 4, 5]:
+            case(f"home Water def2-SVP R2SCAN grid {grid}",
+                 lambda g=grid: home("Water", "def2-SVP", "R2SCAN", grid=g, dipole=False, cubes=False))
+        for molecule in ["AgCl", "Cd dimer"]:
+            for basis in ["sto-3g", "def2-SVP", "def2-TZVP"]:
+                for xc in ["LDA", "PBE", "R2SCAN", "B3LYP", "HF"]:
+                    for ao in ["SAO", "CAO"]:
+                        case(f"home {molecule} {basis} {xc} {ao}",
+                             lambda m=molecule, b=basis, xc=xc, ao=ao: home(m, b, xc, ao=ao))
+        for molecule in ["Hydrogen Sulfide", "Benzene", "Methane"]:
+            case(f"home {molecule} def2-SVP PBE", lambda m=molecule: home(m, "def2-SVP", "PBE"))
+
+    if run("integrals"):
+        for basis in BASIS_ALL:
+            for sao in [False, True]:
+                case(f"integrals Water {basis} sao={sao}",
+                     lambda b=basis, s=sao: integrals("Water", b, sao=s))
+        for aux in ["def2-universal-jfit", "sto-3g", "def2-SVP", "6-31G"]:
+            case(f"integrals Water sto-3g aux={aux}", lambda a=aux: integrals("Water", "sto-3g", auxbasis=a))
+        for molecule in ["Hydrogen Sulfide", "Ammonia"]:
+            case(f"integrals {molecule} def2-SVP", lambda m=molecule: integrals(m, "def2-SVP", sao=True))
+
+    if run("basis"):
+        for basis in ["sto-3g", "6-31++G", "cc-pVTZ", "aug-cc-pVDZ", "def2-SVP", "def2-QZVPD"]:
+            case(f"basis page Water {basis}", lambda b=basis: basis_page(b))
+
+    if run("xc"):
+        functionals = ["LDA exchange + PW correlation", "LDA exchange + VWN correlation",
+                       "PBE exchange + correlation", "PBESOL exchange + correlation",
+                       "BLYP exchange + correlation", "BP86 exchange + correlation"]
+        for functional in functionals:
+            case(f"xc Water sto-3g {functional}", lambda f=functional: xc_grid("Water", "sto-3g", f))
+        for basis in ["sto-6g", "3-21G", "6-31G", "def2-SVP"]:
+            for functional in functionals[:3:2]:
+                case(f"xc Water {basis} {functional}", lambda b=basis, f=functional: xc_grid("Water", b, f))
+        for grid in [0, 5]:
+            case(f"xc Methane def2-SVP PBE grid {grid}",
+                 lambda g=grid: xc_grid("Methane", "def2-SVP", "PBE exchange + correlation", grid=g, points=4000))
+
+    if run("geomopt"):
+        for xc in XC_ALL:
+            case(f"geomopt Water sto-3g {xc}", lambda xc=xc: geomopt("Water", "sto-3g", xc))
+        for ao in ["SAO", "CAO"]:
+            for guess in ["sano", "core"]:
+                case(f"geomopt Water def2-SVP PBE {ao} {guess}",
+                     lambda ao=ao, g=guess: geomopt("Water", "def2-SVP", "PBE", ao=ao, guess=g))
+        case("geomopt Water def2-SVP HF CAO", lambda: geomopt("Water", "def2-SVP", "HF", ao="CAO"))
+        for molecule in ["Silver chloride", "Cadmium dimer"]:
+            for xc in ["PBE", "R2SCAN", "HF"]:
+                case(f"geomopt {molecule} def2-SVP {xc}", lambda m=molecule, xc=xc: geomopt(m, "def2-SVP", xc))
+        case("geomopt Ethane 6-31G LDA", lambda: geomopt("Ethane", "6-31G", "LDA"))
+
+    log(f"warm-up finished in {(time.perf_counter() - t0) / 60:.1f} min with {len(FAILURES)} failing case(s)")
+    for name, issues in FAILURES:
+        print(f"--- {name}\n{issues[0][:2000]}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

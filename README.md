@@ -123,6 +123,8 @@ print(f"Total Energy: {energy:.8f} Ha")
 
 PyFock uses Numba JIT compilation. The first calculation in a fresh Python session can be slower while kernels compile; subsequent calculations are usually much faster.
 
+The hosted app skips most of this compilation: `numba_cache/` holds the PyFock kernels the GUI uses, precompiled for Linux x86_64 with the Python, PyFock and Numba versions pinned in `environment.yml`, and `numba_kernel_cache.py` installs them at startup (the sidebar says whether they loaded). Locally, or with other versions, the app compiles on first use as usual. After changing those pins, rebuild the cache on an x86_64 Linux machine with `bash numba_cache/build_cache.sh` and commit `numba_cache/`.
+
 ### System Limits
 
 The cloud GUI limits calculations to roughly 120 basis functions and geometry optimizations to 10 cycles. Local runs can handle much larger systems and longer optimizations depending on memory, CPU/GPU hardware, and basis size.

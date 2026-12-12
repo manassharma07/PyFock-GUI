@@ -3,6 +3,9 @@ channels:
   - conda-forge
 
 dependencies:
+  # python, pyfock, numba and llvmlite are pinned to what numba_cache/ was built for.
+  # If you change them, rerun numba_cache/build_cache.sh on a Linux x86_64 machine.
+  - python=3.12
   - pip
   - pylibxc        # only this is installed via conda
 
@@ -15,6 +18,8 @@ dependencies:
       - pandas
       - plotly
       - pyscf
-      - pyfock
+      - pyfock==0.2.7
+      - numba==0.68.1
+      - llvmlite==0.50.0
       - ase
       - pandas
