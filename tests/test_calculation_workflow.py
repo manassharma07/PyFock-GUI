@@ -54,8 +54,7 @@ class SequentialWorkflowTest(unittest.TestCase):
             self.assertEqual(forces.call_count, 1)
             self.assertEqual(app.session_state.scf_result['settings']['xc_functional'], 'LDA')
             # Avoid parsing mocked cube content in the browser visualization helper.
-            with patch('py3Dmol.view') as viewer:
-                viewer.return_value._make_html.return_value = '<div></div>'
+            with patch('mol_viewer.cube_html', return_value='<div></div>'):
                 self.button(app, 'Plot electron density').click().run()
                 self.assertFalse(app.exception)
                 next(w for w in app.slider if w.label == 'Opacity:').set_value(0.5).run()

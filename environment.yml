@@ -13,7 +13,6 @@ dependencies:
       - streamlit
       - psutil
       - numpy
-      - py3Dmol
       - ipython
       - pandas
       - plotly

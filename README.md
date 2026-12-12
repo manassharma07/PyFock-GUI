@@ -38,7 +38,7 @@ LibXC is not required for the GUI functional list above.
 
 ### Visualization
 
-Interactive 3D structure viewing with py3Dmol. After SCF, request HOMO/LUMO plots, any molecular orbital, or electron density cubes. Cube generation is off by default; changing isosurfaces or opacity reuses generated cubes.
+Interactive 3D structure viewing with a small built-in WebGL viewer that follows the light or dark theme and needs no internet connection. After SCF, request HOMO/LUMO plots, any molecular orbital, or electron density cubes. Cube generation is off by default; changing isosurfaces or opacity reuses generated cubes.
 
 ### Geometry Optimization
 
@@ -70,7 +70,7 @@ cd PyFock-GUI
 Install dependencies:
 
 ```bash
-pip install pyfock streamlit py3Dmol pyscf ase pandas plotly
+pip install pyfock streamlit pyscf ase pandas plotly
 
 # Optional: GPU support, choose the package matching your CUDA version
 pip install cupy-cuda12x
@@ -183,7 +183,7 @@ The default auxiliary basis in the GUI is `def2-universal-jfit`.
 
 ## Technology Stack
 
-Backend powered by [PyFock](https://github.com/manassharma07/PyFock). Frontend built with [Streamlit](https://streamlit.io/). Molecular visualization uses [py3Dmol](https://3dmol.csb.pitt.edu/). Optional energy comparison uses [PySCF](https://pyscf.org/). Structure parsing uses [ASE](https://wiki.fysik.dtu.dk/ase/).
+Backend powered by [PyFock](https://github.com/manassharma07/PyFock). Frontend built with [Streamlit](https://streamlit.io/). Molecular visualization uses the GUI's own dependency-free WebGL viewer (`mol_viewer.py`). Optional energy comparison uses [PySCF](https://pyscf.org/). Structure parsing uses [ASE](https://wiki.fysik.dtu.dk/ase/).
 
 ## Documentation
 

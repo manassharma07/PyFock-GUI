@@ -3,8 +3,6 @@ import streamlit as st
 import os
 import tempfile
 import numpy as np
-import py3Dmol
-import streamlit.components.v1 as components
 from io import StringIO
 import time
 import re
@@ -14,6 +12,7 @@ from ase.io import read as ase_read
 import pandas as pd
 import pyfock
 from gui_common import render_sidebar
+import mol_viewer
 
 # Set page configuration
 st.set_page_config(
@@ -34,60 +33,6 @@ def strip_ansi(text):
 def _parse_xyz_to_atoms(xyz_text):
     # ASE can read from string via io
     return ase_read(StringIO(xyz_text), format='xyz')
-
-# get_structure_viz2 implementation (based on sample provided)
-def get_structure_viz2(atoms_obj, style='stick', width=400, height=400):
-    xyz_str = ""
-    xyz_str += f"{len(atoms_obj)}\n"
-    xyz_str += "Structure\n"
-    for atom in atoms_obj:
-        # atom may be ASE Atoms or fallback MiniAtom
-        sym = atom.symbol if hasattr(atom, 'symbol') else atom.get_chemical_symbols()[0]
-        pos = atom.position if hasattr(atom, 'position') else atom.position
-        xyz_str += f"{sym} {pos[0]:.6f} {pos[1]:.6f} {pos[2]:.6f}\n"
-    view = py3Dmol.view(width=width, height=height)
-    view.addModel(xyz_str, "xyz")
-    if style.lower() == 'ball-stick':
-        view.setStyle({'stick': {'radius': 0.2}, 'sphere': {'scale': 0.3}})
-    elif style.lower() == 'stick':
-        view.setStyle({'stick': {}})
-    elif style.lower() == 'ball':
-        view.setStyle({'sphere': {'scale': 0.4}})
-    else:
-        view.setStyle({'stick': {'radius': 0.15}})
-    try:
-        pbc_any = atoms_obj.pbc.any()
-    except Exception:
-        pbc_any = False
-
-    view.zoomTo()
-    view.setBackgroundColor('white')
-    return view
-
-# === Cube visualization function ===
-def visualize_cube_in_component(cube_content, title, iso_val, opac, width=420, height=360):
-    # return the HTML for embedding so it can be used inside columns
-    view = py3Dmol.view(width=width, height=height)
-    view.addModel(cube_content, 'cube')
-    view.setStyle({'sphere': {'colorscheme': 'Jmol', 'scale': 0.3},
-                    'stick': {'colorscheme': 'Jmol', 'radius': 0.2}})
-
-    # For orbitals, show both lobes; for density, show only positive + negative appropriately
-    if 'Density' not in title:
-        view.addVolumetricData(cube_content, 'cube',
-                                {'isoval': -abs(iso_val), 'color': 'blue', 'opacity': opac})
-    view.addVolumetricData(cube_content, 'cube',
-                            {'isoval': abs(iso_val), 'color': 'red', 'opacity': opac})
-
-    view.zoomTo()
-    view.setClickable({'clickable': 'true'})
-    view.enableContextMenu({'contextMenuEnabled': 'true'})
-    view.show()
-    view.render()
-    # don't spin automatically; allow user to toggle via JS later if desired
-    t = view.js()
-    html_content = f"{t.startjs}{t.endjs}"
-    return html_content
 
 # Example XYZ files
 EXAMPLE_MOLECULES = {
@@ -362,23 +307,13 @@ with col1:
         )
 
     # === NEW: Structure visualization right at molecule selection ===
-    # This uses ASE if available; otherwise, show a simple py3Dmol view from the XYZ string.
     with col2:
         if xyz_content and xyz_content.strip():
             st.markdown("### Molecule Visualization", unsafe_allow_html=True)
             viz_style = st.selectbox("Select Visualization Style:", ["ball-stick", "stick", "ball"], key="viz_style_select")
             atoms_obj = _parse_xyz_to_atoms(xyz_content)
 
-            # Render py3Dmol
-            view_3d = get_structure_viz2(atoms_obj, style=viz_style, width=400, height=400)
-            # Use components.html to insert the viewer HTML
-            try:
-                st.components.v1.html(view_3d._make_html(), width=420, height=420)
-            except Exception:
-                # fallback to js html
-                t = view_3d.js()
-                html_content = f"{t.startjs}{t.endjs}"
-                components.html(html_content, height=420, width=420)
+            mol_viewer.show(mol_viewer.atoms_html(atoms_obj, style=viz_style), height=420)
 
             # Structure information
             st.markdown("### Structure Information")
@@ -647,7 +582,7 @@ else:
         force_vectors = np.asarray(result['forces'])
         force_norms = np.linalg.norm(force_vectors, axis=1)
         maximum_force = float(force_norms.max())
-        view = get_structure_viz2(atoms, style='ball-stick', width=700, height=450)
+        arrows, labels = [], []
         if maximum_force > 1e-10:
             arrow_scale = st.slider("Force arrow scale", 0.2, 2.0, 1.0, 0.1)
             molecule_size = max(float(np.ptp(atoms.positions, axis=0).max()), 1.0)
@@ -656,20 +591,9 @@ else:
                 if norm <= 1e-10:
                     continue
                 end = position + force * display_scale
-                view.addArrow({
-                    'start': dict(zip(('x', 'y', 'z'), position.tolist())),
-                    'end': dict(zip(('x', 'y', 'z'), end.tolist())),
-                    'radius': 0.06, 'radiusRatio': 2.5, 'mid': 0.75,
-                    'color': '#e45756',
-                })
-                view.addLabel(f'F{index + 1}', {
-                    'position': dict(zip(('x', 'y', 'z'), end.tolist())),
-                    'fontColor': '#e45756', 'backgroundOpacity': 0,
-                    'fontSize': 16,
-                })
-            view.zoomTo()
-            view.zoom(0.8)
-        components.html(view._make_html(), height=470)
+                arrows.append({'start': position, 'end': end, 'radius': 0.06})
+                labels.append({'pos': end + force / norm * 0.35, 'text': f'F{index + 1}', 'size': 16})
+        mol_viewer.show(mol_viewer.atoms_html(atoms, 'ball-stick', arrows, labels), height=470)
         if maximum_force > 1e-10:
             st.caption("Each arrow starts at its atom and points along its force. All arrows share one display scale, so their relative lengths reflect force magnitudes. F1, F2, … follow the atom order above. Drag to rotate; adjusting the scale does not recalculate forces.")
         else:
@@ -689,22 +613,11 @@ else:
         length = max(float(np.ptp(positions, axis=0).max()), 1.0)
         vector = dipole / magnitude * length if magnitude > 1e-10 else np.zeros(3)
         end = center + vector
-        view = get_structure_viz2(atoms, style='ball-stick', width=700, height=450)
+        arrows, labels = [], []
         if magnitude > 1e-10:
-            view.addArrow({
-                'start': dict(zip(('x', 'y', 'z'), center.tolist())),
-                'end': dict(zip(('x', 'y', 'z'), end.tolist())),
-                'radius': 0.08, 'radiusRatio': 2.5, 'mid': 0.75,
-                'color': '#e45756',
-            })
-            view.addLabel('μ', {
-                'position': dict(zip(('x', 'y', 'z'), end.tolist())),
-                'fontColor': '#e45756', 'backgroundOpacity': 0,
-                'fontSize': 24,
-            })
-            view.zoomTo()
-            view.zoom(0.8)
-        components.html(view._make_html(), height=470)
+            arrows.append({'start': center, 'end': end, 'radius': 0.08})
+            labels.append({'pos': end + vector / np.linalg.norm(vector) * 0.45, 'text': 'μ', 'size': 24})
+        mol_viewer.show(mol_viewer.atoms_html(atoms, 'ball-stick', arrows, labels), height=470)
         if magnitude > 1e-10:
             st.caption("The dipole vector points from negative toward positive charge. Arrow length is scaled for visibility. Drag to rotate the molecule and vector together.")
         else:
@@ -745,7 +658,7 @@ else:
         for (index, resolution), content in result['cubes'].items():
             title = 'Density' if index is None else f'MO {index}'
             st.markdown(f"#### {title} · {resolution}³ points")
-            components.html(visualize_cube_in_component(content, title, isovalue, opacity), height=380, width=420)
+            mol_viewer.show(mol_viewer.cube_html(content, isovalue, opacity, signed=index is not None), height=380, width=420)
             filename = f"density_{resolution}.cube" if index is None else f"MO_{index}_{resolution}.cube"
             st.download_button(f"Download {title} ({resolution}³)", content, filename, key=f'cube_{index}_{resolution}')
 

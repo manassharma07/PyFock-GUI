@@ -10,9 +10,7 @@ import time
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-import py3Dmol
 import streamlit as st
-import streamlit.components.v1 as components
 from ase.io import read as ase_read
 from plotly.subplots import make_subplots
 
@@ -27,6 +25,7 @@ from geometry_optimization import (
     snapshot_with_results,
 )
 from gui_common import render_sidebar
+import mol_viewer
 
 
 st.set_page_config(
@@ -91,32 +90,8 @@ def parse_xyz(xyz_text):
     return ase_read(io.StringIO(xyz_text), format="xyz")
 
 
-def structure_view(atoms, style="ball-stick", width=420, height=400):
-    xyz_text = atoms_to_xyz(atoms)
-    viewer = py3Dmol.view(width=width, height=height)
-    viewer.addModel(xyz_text, "xyz")
-    if style == "ball-stick":
-        viewer.setStyle({"stick": {"radius": 0.2}, "sphere": {"scale": 0.3}})
-    elif style == "ball":
-        viewer.setStyle({"sphere": {"scale": 0.4}})
-    else:
-        viewer.setStyle({"stick": {}})
-    viewer.setBackgroundColor("white")
-    viewer.zoomTo()
-    return viewer
-
-
 def render_structure(atoms, style):
-    viewer = structure_view(atoms, style=style)
-    try:
-        components.html(viewer._make_html(), width=440, height=420)
-    except Exception:
-        javascript = viewer.js()
-        components.html(
-            f"{javascript.startjs}{javascript.endjs}",
-            width=440,
-            height=420,
-        )
+    mol_viewer.show(mol_viewer.atoms_html(atoms, style=style), height=420)
     st.caption(
         f"{atoms.get_chemical_formula()} · {len(atoms)} atoms · "
         f"{len(set(atoms.get_chemical_symbols()))} element type(s)",

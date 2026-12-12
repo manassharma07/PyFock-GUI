@@ -7,20 +7,15 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-import streamlit.components.v1 as components
 from ase.io import read as ase_read
 from opt_einsum import contract
 from gui_common import render_sidebar
+import mol_viewer
 
 try:
     import numba
 except Exception:
     numba = None
-
-try:
-    import py3Dmol
-except Exception:
-    py3Dmol = None
 
 try:
     import pylibxc
@@ -103,18 +98,11 @@ def _parse_xyz_to_atoms(xyz_text):
     return ase_read(StringIO(xyz_text), format="xyz")
 
 
-def _structure_html(xyz_text, width=430, height=360):
-    if py3Dmol is None:
+def _structure_html(xyz_text):
+    try:
+        return mol_viewer.xyz_html(xyz_text)
+    except Exception:
         return None
-    view = py3Dmol.view(width=width, height=height)
-    view.addModel(xyz_text, "xyz")
-    view.setStyle({"stick": {"radius": 0.18}, "sphere": {"scale": 0.30}})
-    view.setBackgroundColor("white")
-    view.zoomTo()
-    view.show()
-    view.render()
-    js = view.js()
-    return f"{js.startjs}{js.endjs}"
 
 
 def _write_xyz_tempfile(xyz_text):
@@ -736,7 +724,7 @@ with right:
         st.caption(f"{len(atoms)} atoms")
         html = _structure_html(xyz_content)
         if html:
-            components.html(html, height=375)
+            mol_viewer.show(html, height=375)
         else:
             st.dataframe(
                 pd.DataFrame(

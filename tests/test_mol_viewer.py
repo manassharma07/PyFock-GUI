@@ -1,0 +1,87 @@
+import base64
+import json
+import re
+import unittest
+
+import numpy as np
+from ase import Atoms
+
+import mol_viewer
+
+WATER_XYZ = """3
+Water
+O 0.000000 0.000000 0.117790
+H 0.000000 0.755453 -0.471161
+H 0.000000 -0.755453 -0.471161
+"""
+
+
+def payload(html):
+    data = re.search(r"var D = (\{.*?\});\n", html, re.S).group(1)
+    return json.loads(data.replace("<\\/", "</"))
+
+
+def synthetic_cube(units_sign=1):
+    """A p_z-like function on a small grid around one oxygen atom (Bohr unless units_sign < 0)."""
+    n, step = 9, 0.5
+    origin = -step * (n - 1) / 2
+    lines = ["test cube", "p_z", f"    1 {origin:.6f} {origin:.6f} {origin:.6f}"]
+    for axis in range(3):
+        vector = [0.0, 0.0, 0.0]
+        vector[axis] = step
+        lines.append(f"{units_sign * n:5d} {vector[0]:.6f} {vector[1]:.6f} {vector[2]:.6f}")
+    lines.append("    8 8.000000 0.000000 0.000000 0.000000")
+    grid = origin + step * np.arange(n)
+    x, y, z = np.meshgrid(grid, grid, grid, indexing="ij")
+    values = (z * np.exp(-(x * x + y * y + z * z))).ravel()
+    for start in range(0, values.size, 6):
+        lines.append(" ".join(f"{v:.5e}" for v in values[start:start + 6]))
+    return "\n".join(lines) + "\n", values
+
+
+class MolViewerTest(unittest.TestCase):
+    def test_water_atoms_bonds_and_colours(self):
+        data = payload(mol_viewer.xyz_html(WATER_XYZ))
+        self.assertEqual(len(data["atoms"]["pos"]), 9)
+        self.assertEqual(sorted(map(tuple, data["atoms"]["bonds"])), [(0, 1), (0, 2)])
+        self.assertEqual(data["atoms"]["color"][1], "#ffffff")
+        rotation = np.array(data["rotation"]).reshape(3, 3)
+        self.assertTrue(np.allclose(rotation @ rotation.T, np.eye(3), atol=1e-8))
+        self.assertAlmostEqual(np.linalg.det(rotation), 1.0)
+
+    def test_page_is_self_contained(self):
+        html = mol_viewer.xyz_html(WATER_XYZ)
+        self.assertNotIn("http://", html)
+        self.assertNotIn("https://", html)
+        self.assertNotIn("<script src", html)
+        self.assertNotIn("__DATA__", html)
+
+    def test_arrows_and_labels(self):
+        atoms = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.74]])
+        html = mol_viewer.atoms_html(atoms, arrows=[{"start": np.zeros(3), "end": np.array([0, 0, 1.0])}],
+                                     labels=[{"pos": np.array([0, 0, 1.3]), "text": "</script>"}])
+        self.assertEqual(html.count("</script>"), 1)  # a label cannot close the script tag
+        data = payload(html)
+        self.assertEqual(data["arrows"][0]["end"], [0.0, 0.0, 1.0])
+        self.assertEqual(data["labels"][0]["text"], "</script>")
+
+    def test_cube_grid_is_converted_from_bohr(self):
+        for sign, scale in [(1, mol_viewer.BOHR_TO_ANGSTROM), (-1, 1.0)]:
+            text, values = synthetic_cube(sign)
+            data = payload(mol_viewer.cube_html(text, isovalue=0.05, opacity=0.8, signed=True))
+            grid = data["grid"]
+            self.assertEqual(grid["dims"], [9, 9, 9])
+            self.assertAlmostEqual(grid["axes"][2][2], 0.5 * scale, places=5)
+            decoded = np.frombuffer(base64.b64decode(grid["data"]), dtype="<f4")
+            self.assertTrue(np.allclose(decoded, values, rtol=1e-4, atol=1e-6))
+            self.assertEqual([s["sign"] for s in data["surfaces"]], [1, -1])
+            self.assertAlmostEqual(data["opacity"], 0.8)
+
+    def test_density_cube_has_one_surface(self):
+        text, _ = synthetic_cube()
+        data = payload(mol_viewer.cube_html(text, isovalue=0.05, signed=False))
+        self.assertEqual(len(data["surfaces"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

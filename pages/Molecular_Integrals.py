@@ -3,8 +3,6 @@ import streamlit as st
 import os
 import tempfile
 import numpy as np
-import py3Dmol
-import streamlit.components.v1 as components
 from io import StringIO
 import time
 from ase import Atoms
@@ -15,6 +13,7 @@ import plotly.express as px
 from plotly.subplots import make_subplots
 import pyfock
 from gui_common import render_sidebar
+import mol_viewer
 
 @st.cache_data
 def load_4c2e_eri(_basis):
@@ -45,28 +44,6 @@ if 'calculation_done' not in st.session_state:
 # Helper functions
 def _parse_xyz_to_atoms(xyz_text):
     return ase_read(StringIO(xyz_text), format='xyz')
-
-def get_structure_viz2(atoms_obj, style='stick', width=400, height=400):
-    xyz_str = ""
-    xyz_str += f"{len(atoms_obj)}\n"
-    xyz_str += "Structure\n"
-    for atom in atoms_obj:
-        sym = atom.symbol if hasattr(atom, 'symbol') else atom.get_chemical_symbols()[0]
-        pos = atom.position if hasattr(atom, 'position') else atom.position
-        xyz_str += f"{sym} {pos[0]:.6f} {pos[1]:.6f} {pos[2]:.6f}\n"
-    view = py3Dmol.view(width=width, height=height)
-    view.addModel(xyz_str, "xyz")
-    if style.lower() == 'ball-stick':
-        view.setStyle({'stick': {'radius': 0.2}, 'sphere': {'scale': 0.3}})
-    elif style.lower() == 'stick':
-        view.setStyle({'stick': {}})
-    elif style.lower() == 'ball':
-        view.setStyle({'sphere': {'scale': 0.4}})
-    else:
-        view.setStyle({'stick': {'radius': 0.15}})
-    view.zoomTo()
-    view.setBackgroundColor('white')
-    return view
 
 # Example molecules (same as home page)
 EXAMPLE_MOLECULES = {
@@ -200,13 +177,7 @@ with col2:
         viz_style = st.selectbox("Select Visualization Style:", ["ball-stick", "stick", "ball"], key="viz_style_select")
         atoms_obj = _parse_xyz_to_atoms(xyz_content)
         
-        view_3d = get_structure_viz2(atoms_obj, style=viz_style, width=400, height=400)
-        try:
-            st.components.v1.html(view_3d._make_html(), width=420, height=420)
-        except Exception:
-            t = view_3d.js()
-            html_content = f"{t.startjs}{t.endjs}"
-            components.html(html_content, height=420, width=420)
+        mol_viewer.show(mol_viewer.atoms_html(atoms_obj, style=viz_style), height=420)
 
         st.markdown("### Structure Information")
         atoms_info = {
