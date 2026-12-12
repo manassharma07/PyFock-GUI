@@ -7,17 +7,28 @@ which the GUI already uses. The background is transparent and labels follow the 
 light or dark theme, so the viewer blends into either. Browsers without WebGL get a simple
 2D drawing of the structure instead.
 
+One scene can hold the structure, any number of vector layers (forces, dipole, ...) and any
+number of volumetric surfaces (orbitals, density) from cube files. With toolbar=True the
+viewer shows its own controls: display style, atom labels, layer toggles, a surface picker
+with live isovalue and opacity sliders, spin, reset and PNG export. All of these act in the
+browser, without a Streamlit rerun; the view (rotation, zoom, toggles) is remembered across
+reruns for the same structure.
+
 Usage:
     show(atoms_html(atoms, style="ball-stick"), height=420)
     show(cube_html(cube_text, isovalue=0.05, opacity=0.9, signed=True), height=380)
+    show(scene_html(atoms, layers=[...], surfaces=[...], toolbar=True), height=480)
 """
 import base64
+import functools
+import hashlib
 import json
 from io import StringIO
 
 import numpy as np
 import streamlit.components.v1 as components
-from ase.data import covalent_radii, vdw_radii
+from ase import Atoms
+from ase.data import chemical_symbols, covalent_radii, vdw_radii
 from ase.data.colors import jmol_colors
 
 BOHR_TO_ANGSTROM = 0.529177210903
@@ -74,6 +85,7 @@ def _atom_payload(numbers, positions):
         "pos": np.round(positions, 5).ravel().tolist(),
         "color": [_hex(jmol_colors[z]) for z in numbers],
         "vdw": np.round(vdw, 3).tolist(),
+        "sym": [chemical_symbols[z] for z in numbers],
         "bonds": _bonds(numbers, positions),
     }, _initial_rotation(positions)
 
@@ -82,34 +94,22 @@ def _vector_list(vector):
     return [round(float(value), 5) for value in np.asarray(vector, dtype=float).ravel()[:3]]
 
 
-def atoms_html(atoms, style="ball-stick", arrows=(), labels=()):
-    """Viewer for an ASE Atoms object.
-
-    arrows: dicts with start, end (Å), and optional radius, color.
-    labels: dicts with pos (Å), text, and optional color, size (px).
-    """
-    atom_data, rotation = _atom_payload(atoms.get_atomic_numbers(), atoms.get_positions())
-    payload = {
-        "style": style,
-        "atoms": atom_data,
-        "rotation": rotation.ravel().tolist(),
+def _layer_payload(layer):
+    return {
+        "id": str(layer.get("id", layer.get("label", "layer"))),
+        "label": str(layer.get("label", layer.get("id", "Layer"))),
+        "visible": bool(layer.get("visible", True)),
         "arrows": [
             {"start": _vector_list(a["start"]), "end": _vector_list(a["end"]),
              "radius": float(a.get("radius", 0.07)), "color": a.get("color", ARROW_COLOR)}
-            for a in arrows
+            for a in layer.get("arrows", ())
         ],
         "labels": [
             {"pos": _vector_list(label["pos"]), "text": str(label["text"]),
              "color": label.get("color", ARROW_COLOR), "size": int(label.get("size", 15))}
-            for label in labels
+            for label in layer.get("labels", ())
         ],
     }
-    return _page(payload)
-
-
-def xyz_html(xyz_text, style="ball-stick"):
-    from ase.io import read
-    return atoms_html(read(StringIO(xyz_text.strip() + "\n"), format="xyz"), style=style)
 
 
 def _parse_cube(cube_text):
@@ -144,31 +144,92 @@ def _parse_cube(cube_text):
     }
 
 
-def cube_html(cube_text, isovalue, opacity=0.9, signed=True, style="ball-stick"):
-    """Viewer for a Gaussian cube file with isosurfaces at +isovalue (and -isovalue if signed)."""
+@functools.lru_cache(maxsize=12)
+def _grid_data(cube_text):
+    """Grid geometry (Å) and values (base64 float32) of a cube file; cached because a page
+    rerun rebuilds the same viewer."""
     cube = _parse_cube(cube_text)
-    atom_data, rotation = _atom_payload(cube["numbers"], cube["positions"])
-    # Start tilted: face-on, a lobe in front of the molecular plane would hide the one behind it.
-    rotation = _tilt(40, 20) @ rotation
-    surfaces = [{"iso": abs(float(isovalue)), "sign": 1, "color": POSITIVE_LOBE_COLOR}]
-    if signed:
-        surfaces.append({"iso": abs(float(isovalue)), "sign": -1, "color": NEGATIVE_LOBE_COLOR})
+    return {
+        "dims": cube["dims"],
+        "origin": _vector_list(cube["origin"]),
+        "axes": [_vector_list(axis) for axis in cube["axes"]],
+        "data": base64.b64encode(cube["values"].astype("<f4").tobytes()).decode("ascii"),
+    }
+
+
+def _structure_key(atoms):
+    digest = hashlib.sha1(np.asarray(atoms.get_atomic_numbers(), dtype=np.int64).tobytes())
+    digest.update(np.round(np.asarray(atoms.get_positions(), dtype=float), 4).tobytes())
+    return digest.hexdigest()[:16]
+
+
+def scene_html(atoms, style="ball-stick", layers=(), surfaces=(), isovalue=0.05, opacity=0.9,
+               active_surface=-1, toolbar=False, key=None, focus=None, name="pyfock-view",
+               atom_labels=False):
+    """Viewer for an ASE Atoms object with optional vector layers and cube-file surfaces.
+
+    layers:   dicts with id, label, arrows (dicts: start, end in Å; radius, color),
+              labels (dicts: pos in Å, text; color, size in px) and visible.
+    surfaces: dicts with name, cube_text and signed (True draws the -isovalue lobe too).
+    active_surface: index of the surface shown first (-1 for none).
+    key:      remembers the view across reruns (defaults to a hash of the structure when the
+              toolbar is shown); focus: a new value makes the viewer switch to active_surface
+              even if a different surface was remembered.
+    """
+    atom_data, rotation = _atom_payload(atoms.get_atomic_numbers(), atoms.get_positions())
+    surfaces = list(surfaces)
+    active = int(active_surface) if surfaces and active_surface is not None and active_surface >= 0 else -1
+    if active >= 0:
+        # Start tilted: face-on, a lobe in front of the molecular plane would hide the one behind it.
+        rotation = _tilt(40, 20) @ rotation
+    if key is None and toolbar:
+        key = _structure_key(atoms)
+    grids = []
+    for surface in surfaces:
+        grid = dict(_grid_data(surface["cube_text"]))
+        grid["name"] = str(surface.get("name", f"Surface {len(grids) + 1}"))
+        grid["signed"] = bool(surface.get("signed", True))
+        grids.append(grid)
     payload = {
         "style": style,
         "atoms": atom_data,
         "rotation": rotation.ravel().tolist(),
-        "arrows": [],
-        "labels": [],
-        "grid": {
-            "dims": cube["dims"],
-            "origin": _vector_list(cube["origin"]),
-            "axes": [_vector_list(axis) for axis in cube["axes"]],
-            "data": base64.b64encode(cube["values"].astype("<f4").tobytes()).decode("ascii"),
-        },
-        "surfaces": surfaces,
+        "layers": [_layer_payload(layer) for layer in layers],
+        "grids": grids,
+        "active": active,
+        "iso": abs(float(isovalue)),
         "opacity": float(opacity),
+        "colors": {"pos": POSITIVE_LOBE_COLOR, "neg": NEGATIVE_LOBE_COLOR},
+        "toolbar": bool(toolbar),
+        "key": key,
+        "focus": None if focus is None else str(focus),
+        "name": str(name),
+        "atomLabels": bool(atom_labels),
     }
     return _page(payload)
+
+
+def atoms_html(atoms, style="ball-stick", arrows=(), labels=()):
+    """Viewer for an ASE Atoms object.
+
+    arrows: dicts with start, end (Å), and optional radius, color.
+    labels: dicts with pos (Å), text, and optional color, size (px).
+    """
+    layers = [{"id": "vectors", "label": "Vectors", "arrows": arrows, "labels": labels}] if (arrows or labels) else []
+    return scene_html(atoms, style=style, layers=layers)
+
+
+def xyz_html(xyz_text, style="ball-stick"):
+    from ase.io import read
+    return atoms_html(read(StringIO(xyz_text.strip() + "\n"), format="xyz"), style=style)
+
+
+def cube_html(cube_text, isovalue, opacity=0.9, signed=True, style="ball-stick"):
+    """Viewer for a Gaussian cube file with isosurfaces at +isovalue (and -isovalue if signed)."""
+    cube = _parse_cube(cube_text)
+    atoms = Atoms(numbers=cube["numbers"], positions=cube["positions"])
+    return scene_html(atoms, style=style, surfaces=[{"name": "Surface", "cube_text": cube_text, "signed": signed}],
+                      isovalue=isovalue, opacity=opacity, active_surface=0)
 
 
 def show(html, height=420, width=None):
@@ -191,19 +252,47 @@ _TEMPLATE = r"""<!DOCTYPE html>
                font-family: "Source Sans Pro", system-ui, -apple-system, "Segoe UI", sans-serif; }
   #wrap { position: relative; height: 100%; box-sizing: border-box; border-radius: 10px;
           border: 1px solid rgba(128, 128, 128, 0.28); overflow: hidden; cursor: grab;
-          touch-action: none; user-select: none; -webkit-user-select: none; }
+          touch-action: none; user-select: none; -webkit-user-select: none;
+          --fg: #fafafa; --chip: rgba(14, 17, 23, 0.72); --line: rgba(128, 128, 128, 0.38); --accent: #ff4b4b; }
   canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; display: block; }
   #hint { position: absolute; left: 10px; right: 10px; bottom: 6px; font-size: 11px; opacity: 0.6;
           text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-          pointer-events: none; transition: opacity 0.3s; }
+          pointer-events: none; transition: opacity 0.3s; color: var(--fg); }
+  #tb { position: absolute; left: 8px; top: 8px; right: 112px; display: flex; flex-wrap: wrap; gap: 6px;
+        align-items: center; pointer-events: none; z-index: 2; }
+  #tbr { position: absolute; right: 8px; top: 8px; display: flex; gap: 6px; z-index: 2; }
+  #tbb { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; flex-wrap: wrap; gap: 6px;
+         align-items: center; pointer-events: none; z-index: 2; }
+  #tb > *, #tbr > *, #tbb > * { pointer-events: auto; touch-action: auto; }
+  .chip, .sel, .ic, .rng { box-sizing: border-box; height: 28px; border-radius: 999px; color: var(--fg);
+        background: var(--chip); border: 1px solid var(--line); font: 500 12px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+        -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+  .chip { padding: 0 11px; cursor: pointer; }
+  .chip.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .sel { padding: 0 26px 0 11px; cursor: pointer; appearance: none; -webkit-appearance: none; max-width: 170px;
+         background-image: linear-gradient(45deg, transparent 50%, #888 50%), linear-gradient(135deg, #888 50%, transparent 50%);
+         background-size: 5px 5px, 5px 5px; background-repeat: no-repeat;
+         background-position: calc(100% - 15px) 12px, calc(100% - 10px) 12px; }
+  .sel option { color: #31333f; background: #fff; }
+  .ic { width: 30px; padding: 0; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; }
+  .ic svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+  .ic.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .rng { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; }
+  .rng input { width: 84px; accent-color: var(--accent); margin: 0; }
+  .rng b { font-weight: 600; min-width: 34px; text-align: right; }
+  .hide { display: none !important; }
+  @media (max-width: 420px) { .rng input { width: 64px; } #tb { right: 8px; top: 44px; } }
+  #wrap.bars #hint { bottom: auto; top: 44px; text-align: left; }
+  @media (max-width: 420px) { #wrap.bars #hint { top: 82px; } }
 </style></head>
-<body><div id="wrap"><canvas id="gl"></canvas><canvas id="ov"></canvas><div id="hint"></div></div>
+<body><div id="wrap"><canvas id="gl"></canvas><canvas id="ov"></canvas>
+<div id="tb" class="hide"></div><div id="tbr" class="hide"></div><div id="tbb" class="hide"></div><div id="hint"></div></div>
 <script>
 (function () {
 "use strict";
 var D = __DATA__;
-var wrap = document.getElementById("wrap"), cv = document.getElementById("gl"),
-    ov = document.getElementById("ov"), hint = document.getElementById("hint");
+function $(id) { return document.getElementById(id); }
+var wrap = $("wrap"), cv = $("gl"), ov = $("ov"), hint = $("hint"), tb = $("tb"), tbr = $("tbr"), tbb = $("tbb");
 var o2 = ov.getContext("2d");
 var coarse = window.matchMedia && matchMedia("(pointer: coarse)").matches;
 var mac = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
@@ -212,7 +301,7 @@ hint.textContent = coarse ? "drag to rotate · pinch to zoom · double-tap to re
 var hintTimer = null;
 function flashHint() {  // a plain wheel scrolls the page; remind how to zoom instead
   hint.style.opacity = "1"; clearTimeout(hintTimer);
-  hintTimer = setTimeout(function () { hint.style.opacity = ""; }, 1200);
+  hintTimer = setTimeout(function () { hint.style.opacity = D.toolbar ? "0" : ""; }, 1200);
 }
 
 /* ---------- vectors ---------- */
@@ -226,17 +315,44 @@ function norm(a) { var l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; }
 function rgb(h) { return [parseInt(h.substr(1, 2), 16) / 255, parseInt(h.substr(3, 2), 16) / 255, parseInt(h.substr(5, 2), 16) / 255]; }
 function perp(w) { var u = norm(cross(w, Math.abs(w[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0])); return [u, cross(w, u)]; }
 
-/* ---------- scene (Å) ---------- */
-var style = D.style || "ball-stick";
+/* ---------- scene data (Å) ---------- */
 var n = D.atoms.pos.length / 3, atoms = [];
-var bondR = style === "stick" ? 0.2 : 0.15;
-for (var i = 0; i < n; i++) {
-  var r = style === "stick" ? bondR : Math.max((style === "ball" ? 0.55 : 0.3) * D.atoms.vdw[i], 0.2);
-  atoms.push({ p: D.atoms.pos.slice(3 * i, 3 * i + 3), c: rgb(D.atoms.color[i]), r: r });
+for (var i = 0; i < n; i++) atoms.push({ p: D.atoms.pos.slice(3 * i, 3 * i + 3), c: rgb(D.atoms.color[i]), vdw: D.atoms.vdw[i], sym: (D.atoms.sym || [])[i] || "" });
+var layers = (D.layers || []).map(function (l) {
+  return { id: l.id, label: l.label, visible: l.visible !== false, labels: l.labels || [], buf: null,
+           arrows: (l.arrows || []).map(function (a) { return { s: a.start, e: a.end, r: a.radius, c: rgb(a.color) }; }) };
+});
+var grids = D.grids || [], gridValues = [];
+var POS = rgb((D.colors || {}).pos || "#e45756"), NEG = rgb((D.colors || {}).neg || "#4c78a8");
+var STYLES = { "ball-stick": { scale: 0.3, min: 0.2, bond: 0.15 }, "stick": { scale: 0, min: 0, bond: 0.2 },
+               "ball": { scale: 0.55, min: 0.2, bond: 0 }, "spacefill": { scale: 1.0, min: 0.3, bond: 0 } };
+var state = { style: STYLES[D.style] ? D.style : "ball-stick", atomLabels: !!D.atomLabels,
+              active: grids.length && D.active >= 0 && D.active < grids.length ? D.active : -1,
+              iso: D.iso || 0.05, opacity: D.opacity === undefined ? 0.9 : D.opacity, spin: false };
+function styleOf() { return STYLES[state.style]; }
+function atomRadius(a) { var s = styleOf(); return s.scale ? Math.max(s.scale * a.vdw, s.min) : s.bond; }
+
+/* ---------- remembered view ---------- */
+var storeKey = D.key ? "pyfock-viewer:" + D.key : null, saved = null;
+try { saved = storeKey ? JSON.parse(sessionStorage.getItem(storeKey) || "null") : null; } catch (err) { saved = null; }
+if (saved) {
+  if (STYLES[saved.style]) state.style = saved.style;
+  state.atomLabels = !!saved.atomLabels;
+  layers.forEach(function (l) { if (saved.layers && l.id in saved.layers) l.visible = !!saved.layers[l.id]; });
+  if (saved.iso > 0) state.iso = saved.iso;
+  if (saved.opacity > 0) state.opacity = saved.opacity;
+  if (saved.focus === D.focus && saved.active < grids.length) state.active = saved.active;
 }
-var bonds = style === "ball" ? [] : D.atoms.bonds;
-var arrows = (D.arrows || []).map(function (a) { return { s: a.start, e: a.end, r: a.radius, c: rgb(a.color) }; });
-var labels = D.labels || [];
+var saveTimer = null;
+function save() {
+  if (!storeKey) return;
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(function () {
+    var vis = {}; layers.forEach(function (l) { vis[l.id] = l.visible; });
+    try { sessionStorage.setItem(storeKey, JSON.stringify({ R: R, zoom: zoom, pan: pan, style: state.style, atomLabels: state.atomLabels,
+      layers: vis, active: state.active, iso: state.iso, opacity: state.opacity, focus: D.focus })); } catch (err) {}
+  }, 250);
+}
 
 /* ---------- triangle meshes ---------- */
 function Mesh() { this.p = []; this.n = []; this.c = []; this.i = []; }
@@ -301,18 +417,20 @@ function cone(m, a, b, r, col) {
 }
 function arrow(m, a) {
   var d = sub(a.e, a.s), L = len(d); if (L < 1e-6) return;
-  var head = Math.min(0.25 * L, 6 * a.r) ;
+  var head = Math.min(0.25 * L, 6 * a.r);
   var neck = add(a.s, mul(d, (L - head) / L));
   tube(m, a.s, neck, a.r, a.c); cone(m, neck, a.e, 2.5 * a.r, a.c);
 }
-
-var solid = new Mesh();
-atoms.forEach(function (a) { sphere(solid, a.p, a.r, a.c); });
-bonds.forEach(function (b) {
-  var A = atoms[b[0]], B = atoms[b[1]], m = mul(add(A.p, B.p), 0.5);
-  tube(solid, A.p, m, bondR, A.c); tube(solid, m, B.p, bondR, B.c);
-});
-arrows.forEach(function (a) { arrow(solid, a); });
+function solidMesh() {
+  var m = new Mesh(), br = styleOf().bond;
+  atoms.forEach(function (a) { sphere(m, a.p, atomRadius(a), a.c); });
+  if (br > 0) D.atoms.bonds.forEach(function (b) {
+    var A = atoms[b[0]], B = atoms[b[1]], mid = mul(add(A.p, B.p), 0.5);
+    tube(m, A.p, mid, br, A.c); tube(m, mid, B.p, br, B.c);
+  });
+  return m;
+}
+function layerMesh(l) { var m = new Mesh(); l.arrows.forEach(function (a) { arrow(m, a); }); return m; }
 
 /* ---------- isosurfaces (marching tetrahedra) ---------- */
 function floats(b64) {
@@ -367,25 +485,34 @@ function isosurface(g, V, iso, sign, col) {
   }
   return m;
 }
-
-/* ---------- framing ---------- */
-function bounds(meshes, extra) {
-  var lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
-  function take(x, y, z) { lo[0] = Math.min(lo[0], x); lo[1] = Math.min(lo[1], y); lo[2] = Math.min(lo[2], z);
-                           hi[0] = Math.max(hi[0], x); hi[1] = Math.max(hi[1], y); hi[2] = Math.max(hi[2], z); }
-  meshes.forEach(function (m) { for (var k = 0; k < m.p.length; k += 3) take(m.p[k], m.p[k + 1], m.p[k + 2]); });
-  extra.forEach(function (p) { take(p[0], p[1], p[2]); });
-  if (lo[0] === Infinity) return { c: [0, 0, 0], r: 1 };
-  var c = mul(add(lo, hi), 0.5), r = 0;
-  meshes.forEach(function (m) { for (var k = 0; k < m.p.length; k += 3) r = Math.max(r, len(sub([m.p[k], m.p[k + 1], m.p[k + 2]], c))); });
-  extra.forEach(function (p) { r = Math.max(r, len(sub(p, c))); });
-  return { c: c, r: Math.max(r, 0.8) };
+function surfaceMeshes() {
+  if (state.active < 0) return [];
+  var g = grids[state.active];
+  if (!gridValues[state.active]) gridValues[state.active] = floats(g.data);
+  var V = gridValues[state.active], out = [isosurface(g, V, state.iso, 1, POS)];
+  if (g.signed) out.push(isosurface(g, V, state.iso, -1, NEG));
+  return out;
 }
 
 /* ---------- camera ---------- */
 var R0 = D.rotation && D.rotation.length === 9 ? D.rotation.slice() : [1, 0, 0, 0, 1, 0, 0, 0, 1];
-var R, zoom, pan, FOV = 30 * Math.PI / 180, view = { c: [0, 0, 0], r: 1 };
-function reset() { R = R0.slice(); zoom = 1; pan = [0, 0]; request(); }
+var R = R0.slice(), zoom = 1, pan = [0, 0], FOV = 30 * Math.PI / 180, view = { c: [0, 0, 0], r: 1 };
+if (saved && saved.R && saved.R.length === 9) { R = saved.R.slice(); zoom = saved.zoom || 1; pan = saved.pan || [0, 0]; }
+function fit(meshes) {
+  var pts = [];
+  layers.forEach(function (l) { l.arrows.forEach(function (a) { pts.push(a.s, a.e); }); l.labels.forEach(function (lb) { pts.push(lb.pos); }); });
+  var lo = [Infinity, Infinity, Infinity], hi = [-Infinity, -Infinity, -Infinity];
+  function take(x, y, z) { lo[0] = Math.min(lo[0], x); lo[1] = Math.min(lo[1], y); lo[2] = Math.min(lo[2], z);
+                           hi[0] = Math.max(hi[0], x); hi[1] = Math.max(hi[1], y); hi[2] = Math.max(hi[2], z); }
+  meshes.forEach(function (m) { for (var k = 0; k < m.p.length; k += 3) take(m.p[k], m.p[k + 1], m.p[k + 2]); });
+  pts.forEach(function (p) { take(p[0], p[1], p[2]); });
+  if (lo[0] === Infinity) { view = { c: [0, 0, 0], r: 1 }; return; }
+  var c = mul(add(lo, hi), 0.5), r = 0;
+  meshes.forEach(function (m) { for (var k = 0; k < m.p.length; k += 3) r = Math.max(r, len(sub([m.p[k], m.p[k + 1], m.p[k + 2]], c))); });
+  pts.forEach(function (p) { r = Math.max(r, len(sub(p, c))); });
+  view = { c: c, r: Math.max(r, 0.8) };
+}
+function hasLabels() { return state.atomLabels || layers.some(function (l) { return l.visible && l.labels.length; }); }
 function rotate(dx, dy) {
   var ang = 0.008 * Math.sqrt(dx * dx + dy * dy); if (!ang) return;
   var ax = norm([dy, dx, 0]), c = Math.cos(ang), s = Math.sin(ang), t = 1 - c, x = ax[0], y = ax[1], z = ax[2];
@@ -398,7 +525,7 @@ function rotate(dx, dy) {
 function frame() {
   var W = wrap.clientWidth || 1, H = wrap.clientHeight || 1, aspect = W / H;
   var half = Math.atan(Math.tan(FOV / 2) * Math.min(1, aspect));
-  var dist = view.r / Math.sin(half) * (labels.length ? 1.15 : 1.06) / zoom;
+  var dist = view.r / Math.sin(half) * (hasLabels() ? 1.15 : 1.06) / zoom;
   return { W: W, H: H, aspect: aspect, dist: dist, f: 1 / Math.tan(FOV / 2),
            near: Math.max(dist * 0.02, dist - 2 * view.r), far: dist + 2 * view.r + 1 };
 }
@@ -412,7 +539,7 @@ function toScreen(v, F) {  // view space -> CSS pixels; also pixels per Å at th
 }
 
 /* ---------- theme ---------- */
-var dark = true;
+var dark = true, themeRead = false;
 function readTheme() {
   try {
     var doc = window.parent.document;
@@ -428,24 +555,22 @@ function readTheme() {
 }
 function updateTheme() {
   var d = readTheme();
-  if (d !== dark || hint.style.color === "") {
-    dark = d; hint.style.color = dark ? "rgba(250,250,250,0.75)" : "rgba(49,51,63,0.75)"; request();
+  if (d !== dark || !themeRead) {
+    dark = d; themeRead = true;
+    wrap.style.setProperty("--fg", dark ? "#fafafa" : "#31333f");
+    wrap.style.setProperty("--chip", dark ? "rgba(14, 17, 23, 0.72)" : "rgba(255, 255, 255, 0.86)");
+    request();
   }
 }
 
 /* ---------- WebGL ---------- */
 var gl = null;
-try { gl = cv.getContext("webgl", { antialias: true, alpha: true, premultipliedAlpha: true }) || cv.getContext("experimental-webgl"); } catch (err) { gl = null; }
+try {
+  var opts = { antialias: true, alpha: true, premultipliedAlpha: true, preserveDrawingBuffer: true };
+  gl = cv.getContext("webgl", opts) || cv.getContext("experimental-webgl", opts);
+} catch (err) { gl = null; }
 var uintIndex = gl && gl.getExtension("OES_element_index_uint");
-var prog, loc = {}, buffers = [];
-
-var surfaces = [];
-if (D.grid && gl) {
-  var V = floats(D.grid.data);
-  surfaces = (D.surfaces || []).map(function (s) { return isosurface(D.grid, V, s.iso, s.sign, rgb(s.color)); });
-}
-view = bounds([solid].concat(surfaces), labels.map(function (l) { return l.pos; }));
-
+var prog, loc = {};
 if (gl) {
   var vs = "attribute vec3 aP; attribute vec3 aN; attribute vec3 aC;" +
     "uniform mat3 uR; uniform vec3 uCen; uniform vec3 uOff; uniform mat4 uProj;" +
@@ -476,7 +601,7 @@ if (gl) {
 }
 function upload(m, alpha) {
   var count = m.i.length, p = m.p, q = m.n, c = m.c, idx = null;
-  if (!count) return null;
+  if (!gl || !count) return null;
   if (uintIndex || p.length / 3 < 65536) idx = uintIndex ? new Uint32Array(m.i) : new Uint16Array(m.i);
   else {  // no 32-bit indices: expand to plain triangles
     var P = [], Q = [], Cc = [];
@@ -488,12 +613,19 @@ function upload(m, alpha) {
            i: idx ? mk(idx, gl.ELEMENT_ARRAY_BUFFER, idx.constructor) : null, count: count,
            type: idx instanceof Uint32Array ? gl.UNSIGNED_INT : gl.UNSIGNED_SHORT, alpha: alpha };
 }
-if (gl) {
-  var opacity = D.opacity === undefined ? 1 : Math.max(0.05, Math.min(1, D.opacity));
-  buffers.push(upload(solid, 1));
-  surfaces.forEach(function (m) { buffers.push(upload(m, opacity)); });
-  buffers = buffers.filter(Boolean);
+function release(b) { if (gl && b) [b.p, b.n, b.c, b.i].forEach(function (x) { if (x) gl.deleteBuffer(x); }); }
+
+var solidBuf = null, surfBufs = [];
+function rebuildSolid() { release(solidBuf); var m = solidMesh(); solidBuf = upload(m, 1); return m; }
+function rebuildLayers() { layers.forEach(function (l) { release(l.buf); l.buf = upload(layerMesh(l), 1); }); }
+function rebuildSurfaces() {
+  surfBufs.forEach(release); surfBufs = [];
+  if (!gl) return [];
+  var meshes = surfaceMeshes();
+  surfBufs = meshes.map(function (m) { return upload(m, state.opacity); }).filter(Boolean);
+  return meshes;
 }
+function refit() { fit([solidMesh()].concat(gl ? surfaceMeshes() : [])); }
 
 function drawGL(F) {
   var dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -505,8 +637,8 @@ function drawGL(F) {
   gl.uniformMatrix4fv(loc.uProj, false, [a, 0, 0, 0, 0, F.f, 0, 0, 0, 0, (F.far + F.near) * nf, -1, 0, 0, 2 * F.far * F.near * nf, 0]);
   gl.uniformMatrix3fv(loc.uR, false, [R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8]]);
   gl.uniform3fv(loc.uCen, view.c); gl.uniform3fv(loc.uOff, [pan[0], pan[1], -F.dist]);
-  function paint(b) {
-    gl.uniform1f(loc.uAlpha, b.alpha);
+  function paint(b, alpha) {
+    gl.uniform1f(loc.uAlpha, alpha);
     [["p", "aP"], ["n", "aN"], ["c", "aC"]].forEach(function (pair) {
       gl.bindBuffer(gl.ARRAY_BUFFER, b[pair[0]]); gl.enableVertexAttribArray(loc[pair[1]]);
       gl.vertexAttribPointer(loc[pair[1]], 3, gl.FLOAT, false, 0, 0);
@@ -514,42 +646,45 @@ function drawGL(F) {
     if (b.i) { gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, b.i); gl.drawElements(gl.TRIANGLES, b.count, b.type, 0); }
     else gl.drawArrays(gl.TRIANGLES, 0, b.count);
   }
-  var solidOnes = buffers.filter(function (b) { return b.alpha >= 0.999; });
-  var seeThrough = buffers.filter(function (b) { return b.alpha < 0.999; });
+  var solids = [solidBuf].concat(layers.filter(function (l) { return l.visible; }).map(function (l) { return l.buf; })).filter(Boolean);
   gl.disable(gl.BLEND); gl.depthMask(true); gl.depthFunc(gl.LESS);
-  solidOnes.forEach(paint);
-  if (seeThrough.length) {
-    // Depth pre-pass, then blend only the nearest surface layer: atoms show through the
-    // isosurface, but a lobe behind another one is not painted over it.
-    gl.colorMask(false, false, false, false); seeThrough.forEach(paint);
-    gl.colorMask(true, true, true, true); gl.depthMask(false); gl.depthFunc(gl.LEQUAL);
-    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    seeThrough.forEach(paint);
-    gl.disable(gl.BLEND); gl.depthMask(true); gl.depthFunc(gl.LESS);
+  solids.forEach(function (b) { paint(b, 1); });
+  if (surfBufs.length) {
+    var alpha = Math.max(0.05, Math.min(1, state.opacity));
+    if (alpha >= 0.999) surfBufs.forEach(function (b) { paint(b, 1); });
+    else {
+      // Depth pre-pass, then blend only the nearest surface layer: atoms show through the
+      // isosurface, but a lobe behind another one is not painted over it.
+      gl.colorMask(false, false, false, false); surfBufs.forEach(function (b) { paint(b, alpha); });
+      gl.colorMask(true, true, true, true); gl.depthMask(false); gl.depthFunc(gl.LEQUAL);
+      gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      surfBufs.forEach(function (b) { paint(b, alpha); });
+      gl.disable(gl.BLEND); gl.depthMask(true); gl.depthFunc(gl.LESS);
+    }
   }
 }
 
 /* ---------- 2D fallback (no WebGL): depth-sorted discs and sticks ---------- */
 function shade(c, k) { return "rgb(" + Math.round(255 * Math.min(1, c[0] * k)) + "," + Math.round(255 * Math.min(1, c[1] * k)) + "," + Math.round(255 * Math.min(1, c[2] * k)) + ")"; }
 function draw2D(F) {
-  var items = [];
+  var items = [], br = styleOf().bond;
   atoms.forEach(function (a) { var v = toView(a.p, F); items.push({ z: v[2], kind: 0, v: v, a: a }); });
-  bonds.forEach(function (b) {
+  if (br > 0) D.atoms.bonds.forEach(function (b) {
     var A = atoms[b[0]], B = atoms[b[1]], m = mul(add(A.p, B.p), 0.5);
-    [[A, m], [B, m]].forEach(function (h) { var v1 = toView(h[0].p, F), v2 = toView(h[1], F); items.push({ z: (v1[2] + v2[2]) / 2 - 0.01, kind: 1, v1: v1, v2: v2, c: h[0].c }); });
+    [[A, m], [B, m]].forEach(function (h) { var v1 = toView(h[0].p, F), v2 = toView(h[1], F); items.push({ z: (v1[2] + v2[2]) / 2 - 0.01, kind: 1, v1: v1, v2: v2, c: h[0].c, r: br }); });
   });
-  arrows.forEach(function (a) { var v1 = toView(a.s, F), v2 = toView(a.e, F); items.push({ z: Math.max(v1[2], v2[2]), kind: 2, v1: v1, v2: v2, a: a }); });
+  layers.forEach(function (l) { if (l.visible) l.arrows.forEach(function (a) { var v1 = toView(a.s, F), v2 = toView(a.e, F); items.push({ z: Math.max(v1[2], v2[2]), kind: 2, v1: v1, v2: v2, c: a.c, r: a.r }); }); });
   items.sort(function (x, y) { return x.z - y.z; });
   items.forEach(function (it) {
     if (it.kind === 0) {
       var s = toScreen(it.v, F); if (!s) return;
-      var rr = it.a.r * s.s, g = o2.createRadialGradient(s.x - 0.35 * rr, s.y - 0.35 * rr, 0.1 * rr, s.x, s.y, rr);
+      var rr = atomRadius(it.a) * s.s, g = o2.createRadialGradient(s.x - 0.35 * rr, s.y - 0.35 * rr, 0.1 * rr, s.x, s.y, rr);
       g.addColorStop(0, shade(it.a.c, 1.35)); g.addColorStop(0.6, shade(it.a.c, 0.95)); g.addColorStop(1, shade(it.a.c, 0.55));
       o2.fillStyle = g; o2.beginPath(); o2.arc(s.x, s.y, rr, 0, 2 * Math.PI); o2.fill();
     } else {
       var s1 = toScreen(it.v1, F), s2 = toScreen(it.v2, F); if (!s1 || !s2) return;
-      var col = it.kind === 1 ? shade(it.c, 0.9) : shade(it.a.c, 1);
-      o2.strokeStyle = col; o2.lineCap = "round"; o2.lineWidth = Math.max(1, 2 * (it.kind === 1 ? bondR : it.a.r) * (s1.s + s2.s) / 2);
+      var col = shade(it.c, it.kind === 1 ? 0.9 : 1);
+      o2.strokeStyle = col; o2.lineCap = "round"; o2.lineWidth = Math.max(1, 2 * it.r * (s1.s + s2.s) / 2);
       o2.beginPath(); o2.moveTo(s1.x, s1.y); o2.lineTo(s2.x, s2.y); o2.stroke();
       if (it.kind === 2) {
         var dx = s2.x - s1.x, dy = s2.y - s1.y, L = Math.sqrt(dx * dx + dy * dy) || 1, hw = 3 * o2.lineWidth;
@@ -563,25 +698,129 @@ function draw2D(F) {
 /* ---------- drawing ---------- */
 var pending = false;
 function request() { if (!pending) { pending = true; requestAnimationFrame(draw); } }
-function draw() {
-  pending = false;
+function text(t, x, y, size, color) {
+  o2.font = "600 " + size + "px system-ui, -apple-system, 'Segoe UI', sans-serif";
+  o2.textAlign = "center"; o2.textBaseline = "middle"; o2.lineWidth = 3; o2.lineJoin = "round";
+  o2.strokeStyle = dark ? "rgba(0,0,0,0.55)" : "rgba(255,255,255,0.85)";
+  o2.strokeText(t, x, y); o2.fillStyle = color; o2.fillText(t, x, y);
+}
+function drawNow() {
   var F = frame(), dpr = Math.min(window.devicePixelRatio || 1, 2);
   var w = Math.round(F.W * dpr), h = Math.round(F.H * dpr);
   if (ov.width !== w || ov.height !== h) { ov.width = w; ov.height = h; }
   o2.setTransform(dpr, 0, 0, dpr, 0, 0); o2.clearRect(0, 0, F.W, F.H);
   if (gl) drawGL(F); else draw2D(F);
-  if (!gl && D.grid) {
-    o2.fillStyle = dark ? "rgba(250,250,250,0.8)" : "rgba(49,51,63,0.8)"; o2.font = "13px sans-serif";
-    o2.fillText("Isosurfaces need WebGL, which this browser does not provide.", 12, 22);
+  if (!gl && state.active >= 0) {
+    o2.fillStyle = dark ? "rgba(250,250,250,0.8)" : "rgba(49,51,63,0.8)"; o2.font = "13px sans-serif"; o2.textAlign = "left";
+    o2.fillText("Isosurfaces need WebGL, which this browser does not provide.", 12, F.H - 28);
   }
-  labels.forEach(function (l) {
-    var s = toScreen(toView(l.pos, F), F); if (!s) return;
-    o2.font = "600 " + l.size + "px system-ui, -apple-system, 'Segoe UI', sans-serif";
-    o2.lineWidth = 3; o2.lineJoin = "round"; o2.strokeStyle = dark ? "rgba(0,0,0,0.55)" : "rgba(255,255,255,0.85)";
-    o2.textAlign = "center"; o2.textBaseline = "middle";
-    o2.strokeText(l.text, s.x, s.y); o2.fillStyle = l.color; o2.fillText(l.text, s.x, s.y);
+  if (state.atomLabels) atoms.forEach(function (a, k) {
+    var s = toScreen(toView(a.p, F), F); if (!s) return;
+    var off = 0.55 * atomRadius(a) * s.s;
+    text(a.sym + (k + 1), s.x + off, s.y - off, 12, dark ? "#fafafa" : "#31333f");
+  });
+  layers.forEach(function (l) {
+    if (!l.visible) return;
+    l.labels.forEach(function (lb) { var s = toScreen(toView(lb.pos, F), F); if (s) text(lb.text, s.x, s.y, lb.size, lb.color); });
   });
 }
+function draw() {
+  pending = false;
+  if (state.spin) { rotate(1.6, 0); request(); }
+  drawNow();
+}
+
+/* ---------- toolbar ---------- */
+var ICONS = {
+  spin: '<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v5h-5"/></svg>',
+  reset: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.5"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg>',
+  png: '<svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2.5"/><circle cx="12" cy="13.5" r="3.5"/><path d="M8.5 7l1.6-2.5h3.8L15.5 7"/></svg>'
+};
+function make(tag, cls, html, title) {
+  var e = document.createElement(tag); if (cls) e.className = cls; if (html !== undefined) e.innerHTML = html;
+  if (title) { e.title = title; e.setAttribute("aria-label", title); }
+  return e;
+}
+var spinBtn = null, isoBox = null, opBox = null, isoText = null;
+function syncToolbar() {
+  if (!D.toolbar) return;
+  [].forEach.call(tb.querySelectorAll("[data-layer]"), function (b) {
+    var l = layers.filter(function (x) { return x.id === b.getAttribute("data-layer"); })[0];
+    b.classList.toggle("on", !!(l && l.visible));
+  });
+  var lab = tb.querySelector("[data-labels]"); if (lab) lab.classList.toggle("on", state.atomLabels);
+  if (spinBtn) spinBtn.classList.toggle("on", state.spin);
+  if (isoBox) { isoBox.classList.toggle("hide", state.active < 0); opBox.classList.toggle("hide", state.active < 0); }
+  if (isoText) isoText.textContent = state.iso >= 0.01 ? state.iso.toFixed(3).replace(/0+$/, "").replace(/\.$/, "") : state.iso.toPrecision(2);
+}
+var surfTimer = null;
+function scheduleSurfaces() {
+  if (surfTimer) return;
+  surfTimer = requestAnimationFrame(function () { surfTimer = null; rebuildSurfaces(); request(); });
+}
+function buildToolbar() {
+  tb.classList.remove("hide"); tbr.classList.remove("hide");
+  // With the toolbar, show the how-to hint below the buttons for a few seconds only.
+  wrap.classList.add("bars"); hint.style.opacity = "1";
+  setTimeout(function () { hint.style.opacity = "0"; }, 6000);
+  var style = make("select", "sel", undefined, "Display style");
+  [["ball-stick", "Ball & stick"], ["stick", "Sticks"], ["ball", "Balls"], ["spacefill", "Spacefill"]].forEach(function (o) {
+    var opt = make("option", "", o[1]); opt.value = o[0]; style.appendChild(opt);
+  });
+  style.value = state.style;
+  style.addEventListener("change", function () { state.style = style.value; rebuildSolid(); request(); save(); });
+  tb.appendChild(style);
+  var lab = make("button", "chip", "Labels", "Show element labels and atom numbers"); lab.setAttribute("data-labels", "1");
+  lab.addEventListener("click", function () { state.atomLabels = !state.atomLabels; syncToolbar(); request(); save(); });
+  tb.appendChild(lab);
+  layers.forEach(function (l) {
+    var b = make("button", "chip", l.label, "Show or hide " + l.label.toLowerCase()); b.setAttribute("data-layer", l.id);
+    b.addEventListener("click", function () { l.visible = !l.visible; syncToolbar(); request(); save(); });
+    tb.appendChild(b);
+  });
+  if (grids.length) {
+    tbb.classList.remove("hide");
+    var surf = make("select", "sel", undefined, "Orbital or density surface");
+    var none = make("option", "", "No surface"); none.value = "-1"; surf.appendChild(none);
+    grids.forEach(function (g, k) { var o = make("option", "", g.name); o.value = String(k); surf.appendChild(o); });
+    surf.value = String(state.active);
+    surf.addEventListener("change", function () { state.active = parseInt(surf.value, 10); rebuildSurfaces(); syncToolbar(); request(); save(); });
+    tbb.appendChild(surf);
+    isoBox = make("label", "rng", "", "Isovalue (logarithmic slider)");
+    isoBox.appendChild(document.createTextNode("iso"));
+    var iso = make("input"); iso.type = "range"; iso.min = "-3"; iso.max = "0"; iso.step = "0.01"; iso.value = String(Math.log10(state.iso));
+    isoText = make("b"); isoBox.appendChild(iso); isoBox.appendChild(isoText);
+    iso.addEventListener("input", function () { state.iso = Math.pow(10, parseFloat(iso.value)); syncToolbar(); scheduleSurfaces(); save(); });
+    tbb.appendChild(isoBox);
+    opBox = make("label", "rng", "", "Surface opacity");
+    opBox.appendChild(document.createTextNode("opacity"));
+    var op = make("input"); op.type = "range"; op.min = "0.1"; op.max = "1"; op.step = "0.05"; op.value = String(state.opacity);
+    opBox.appendChild(op);
+    op.addEventListener("input", function () { state.opacity = parseFloat(op.value); request(); save(); });
+    tbb.appendChild(opBox);
+  }
+  spinBtn = make("button", "ic", ICONS.spin, "Spin");
+  spinBtn.addEventListener("click", function () { state.spin = !state.spin; syncToolbar(); request(); });
+  var resetBtn = make("button", "ic", ICONS.reset, "Reset view");
+  resetBtn.addEventListener("click", reset);
+  var pngBtn = make("button", "ic", ICONS.png, "Save image (PNG)");
+  pngBtn.addEventListener("click", snapshot);
+  tbr.appendChild(spinBtn); tbr.appendChild(resetBtn); tbr.appendChild(pngBtn);
+  [tb, tbr, tbb].forEach(function (bar) {
+    ["pointerdown", "dblclick", "wheel"].forEach(function (ev) { bar.addEventListener(ev, function (e) { e.stopPropagation(); }, { passive: true }); });
+  });
+  syncToolbar();
+}
+function snapshot() {
+  drawNow();
+  var c = document.createElement("canvas"); c.width = ov.width; c.height = ov.height;
+  var x = c.getContext("2d");
+  if (gl) x.drawImage(cv, 0, 0, c.width, c.height);
+  x.drawImage(ov, 0, 0);
+  var a = document.createElement("a"); a.download = (D.name || "pyfock-view") + ".png"; a.href = c.toDataURL("image/png");
+  document.body.appendChild(a); a.click(); a.remove();
+}
+function reset() { R = R0.slice(); zoom = 1; pan = [0, 0]; state.spin = false; refit(); syncToolbar(); request(); save(); }
 
 /* ---------- input ---------- */
 var pointers = {}, moved = 0, lastTap = 0;
@@ -594,6 +833,7 @@ function zoomBy(k) { zoom = Math.max(0.2, Math.min(25, zoom * k)); }
 wrap.addEventListener("pointerdown", function (e) {
   try { wrap.setPointerCapture(e.pointerId); } catch (err) {}
   pointers[e.pointerId] = [e.clientX, e.clientY]; moved = 0; wrap.style.cursor = "grabbing";
+  if (state.spin) { state.spin = false; syncToolbar(); }
 });
 wrap.addEventListener("pointermove", function (e) {
   var prev = pointers[e.pointerId]; if (!prev) return;
@@ -609,22 +849,22 @@ wrap.addEventListener("pointermove", function (e) {
   }
   pointers[e.pointerId] = cur; request();
 });
-function release(e) {
+function releasePointer(e) {
   if (!pointers[e.pointerId]) return;
-  delete pointers[e.pointerId]; wrap.style.cursor = "grab";
+  delete pointers[e.pointerId]; wrap.style.cursor = "grab"; save();
   if (e.pointerType === "touch" && moved < 8 && count() === 0) {
     var now = Date.now();
     if (now - lastTap < 320) { reset(); lastTap = 0; } else lastTap = now;
   }
 }
-wrap.addEventListener("pointerup", release);
-wrap.addEventListener("pointercancel", release);
+wrap.addEventListener("pointerup", releasePointer);
+wrap.addEventListener("pointercancel", releasePointer);
 wrap.addEventListener("dblclick", reset);
 wrap.addEventListener("contextmenu", function (e) { e.preventDefault(); });
 wrap.addEventListener("wheel", function (e) {
   // Only Ctrl/Cmd+wheel (also what a trackpad pinch sends) zooms; a plain wheel keeps scrolling the page.
   if (!(e.ctrlKey || e.metaKey)) { flashHint(); return; }
-  e.preventDefault(); zoomBy(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.01))); request();
+  e.preventDefault(); zoomBy(Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.05 : 0.01))); request(); save();
 }, { passive: false });
 var gestureScale = 1;  // Safari's trackpad pinch
 wrap.addEventListener("gesturestart", function (e) { e.preventDefault(); gestureScale = 1; });
@@ -634,8 +874,14 @@ wrap.addEventListener("gesturechange", function (e) {
 });
 if (window.ResizeObserver) new ResizeObserver(request).observe(wrap); else window.addEventListener("resize", request);
 
-reset();
+/* ---------- start ---------- */
+var firstSolid = rebuildSolid();
+rebuildLayers();
+var firstSurfaces = rebuildSurfaces();
+fit([firstSolid].concat(firstSurfaces));
+if (D.toolbar) buildToolbar();
 updateTheme();
+request();
 setInterval(updateTheme, 1000);
 })();
 </script></body></html>

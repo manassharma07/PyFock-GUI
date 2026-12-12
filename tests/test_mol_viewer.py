@@ -61,26 +61,47 @@ class MolViewerTest(unittest.TestCase):
         html = mol_viewer.atoms_html(atoms, arrows=[{"start": np.zeros(3), "end": np.array([0, 0, 1.0])}],
                                      labels=[{"pos": np.array([0, 0, 1.3]), "text": "</script>"}])
         self.assertEqual(html.count("</script>"), 1)  # a label cannot close the script tag
-        data = payload(html)
-        self.assertEqual(data["arrows"][0]["end"], [0.0, 0.0, 1.0])
-        self.assertEqual(data["labels"][0]["text"], "</script>")
+        layer = payload(html)["layers"][0]
+        self.assertEqual(layer["arrows"][0]["end"], [0.0, 0.0, 1.0])
+        self.assertEqual(layer["labels"][0]["text"], "</script>")
 
     def test_cube_grid_is_converted_from_bohr(self):
         for sign, scale in [(1, mol_viewer.BOHR_TO_ANGSTROM), (-1, 1.0)]:
             text, values = synthetic_cube(sign)
             data = payload(mol_viewer.cube_html(text, isovalue=0.05, opacity=0.8, signed=True))
-            grid = data["grid"]
+            grid = data["grids"][0]
             self.assertEqual(grid["dims"], [9, 9, 9])
             self.assertAlmostEqual(grid["axes"][2][2], 0.5 * scale, places=5)
             decoded = np.frombuffer(base64.b64decode(grid["data"]), dtype="<f4")
             self.assertTrue(np.allclose(decoded, values, rtol=1e-4, atol=1e-6))
-            self.assertEqual([s["sign"] for s in data["surfaces"]], [1, -1])
+            self.assertTrue(grid["signed"])
+            self.assertEqual(data["active"], 0)
             self.assertAlmostEqual(data["opacity"], 0.8)
 
     def test_density_cube_has_one_surface(self):
         text, _ = synthetic_cube()
         data = payload(mol_viewer.cube_html(text, isovalue=0.05, signed=False))
-        self.assertEqual(len(data["surfaces"]), 1)
+        self.assertEqual(len(data["grids"]), 1)
+        self.assertFalse(data["grids"][0]["signed"])
+
+    def test_scene_combines_layers_and_surfaces(self):
+        text, _ = synthetic_cube()
+        atoms = Atoms("O", positions=[[0, 0, 0]])
+        data = payload(mol_viewer.scene_html(
+            atoms, toolbar=True, focus="mo-0",
+            layers=[{"id": "forces", "label": "Forces", "arrows": [{"start": [0, 0, 0], "end": [1, 0, 0]}]},
+                    {"id": "dipole", "label": "Dipole", "arrows": [], "visible": False}],
+            surfaces=[{"name": "MO 0", "cube_text": text, "signed": True},
+                      {"name": "Density", "cube_text": text, "signed": False}],
+            active_surface=1))
+        self.assertEqual([layer["id"] for layer in data["layers"]], ["forces", "dipole"])
+        self.assertFalse(data["layers"][1]["visible"])
+        self.assertEqual([grid["name"] for grid in data["grids"]], ["MO 0", "Density"])
+        self.assertEqual(data["active"], 1)
+        self.assertTrue(data["toolbar"])
+        self.assertEqual(len(data["key"]), 16)  # remembers the view for this structure
+        self.assertEqual(data["focus"], "mo-0")
+        self.assertEqual(data["atoms"]["sym"], ["O"])
 
 
 if __name__ == "__main__":

@@ -97,6 +97,8 @@ Select an example molecule or paste custom XYZ coordinates. Choose the basis set
 
 Analytical forces reuse a converged, density-fitted pure-DFT result. The current PyFock backend requires additional SCF calculations for numerical HF/hybrid forces, so these are unavailable in the post-SCF force action. Changing any initial DFT setting clears the previous SCF results, input script, output log, and derived properties; run SCF again to obtain results for the new settings. Display-only changes retain saved results. Reloading or closing the session loses the saved calculation.
 
+**DFT Studio** (second entry in the page navigation) offers the same workflow redesigned around one interactive 3D view: setup sits beside the view, results are in tabs (Summary, Orbitals, Convergence, Forces, Dipole, Benchmark, Data, History, Learn), and forces, the dipole and orbital or density surfaces all appear in the same view, whose own buttons switch layers, surfaces, display style, atom labels, isovalue and opacity and save a PNG. It adds `.xyz` upload, computing properties in the same run as the SCF, energy units, a clickable orbital-level diagram, a session history for comparing settings, a results JSON download and short explanations of the theory. The page works on desktops, tablets and phones; the classic layout above remains the Home page.
+
 For a geometry relaxation, open **Geometry Optimization** in the page navigation, select the PyFock DFT settings and an ASE optimizer, set the maximum-force convergence criterion, and start the run. The page displays the final coordinates and an energy/force convergence plot, and provides optimized-geometry, extXYZ trajectory, and reproduction-script downloads.
 
 ### Example Calculation

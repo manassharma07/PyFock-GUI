@@ -1,0 +1,259 @@
+"""Option lists shared by the DFT pages (copied from the classic Home page, which keeps its own copy)."""
+
+EXAMPLE_MOLECULES = {
+    "Water": """3
+Water molecule
+O     0.000000    0.000000    0.117790
+H     0.000000    0.755453   -0.471161
+H     0.000000   -0.755453   -0.471161""",
+
+    "Acetone": """10
+Acetone molecule
+O       0.000247197289657     -1.311344859924947      0.000033372829371
+C       0.000008761532627     -0.103796835732344      0.000232428229233
+C       1.285011287026515      0.689481114475586     -0.000005118102586
+C      -1.285310305026895      0.688972899031773     -0.000008308924344
+H       1.326033303131908      1.335179621002258     -0.879574382138206
+H       1.324106820690737      1.339904097018082      0.876116213728557
+H       2.136706543431990      0.014597477886500      0.002551051783708
+H      -2.136748467815155      0.013761611436540      0.002550873429523
+H      -1.326572603227431      1.334639056170679     -0.879590243114624
+H      -1.324682534264540      1.339405821389821      0.876094109485741""",
+
+    "Acetonitrile": """6
+Acetonitrile molecule
+N       1.238504335855378     -0.000002648443155     -0.000006432209062
+C      -1.367114484335133      0.000020833177302      0.000019691866100
+C       0.091462639284387      0.000004939432085     -0.000014578846105
+H      -1.737603541725548     -0.830506551932429      0.597694569897051
+H      -1.737658959168382     -0.102297452169442     -1.018057029309221
+H      -1.737589980824850      0.932880879510178      0.420463777423243""",
+
+    "Methane": """5
+Methane molecule
+C     0.000000    0.000000    0.000000
+H     0.629118    0.629118    0.629118
+H    -0.629118   -0.629118    0.629118
+H    -0.629118    0.629118   -0.629118
+H     0.629118   -0.629118   -0.629118""",
+
+    "Benzene": """12
+Benzene molecule
+C     1.395890    0.000000    0.000000
+C     0.697945    1.209021    0.000000
+C    -0.697945    1.209021    0.000000
+C    -1.395890    0.000000    0.000000
+C    -0.697945   -1.209021    0.000000
+C     0.697945   -1.209021    0.000000
+H     2.482610    0.000000    0.000000
+H     1.241305    2.149540    0.000000
+H    -1.241305    2.149540    0.000000
+H    -2.482610    0.000000    0.000000
+H    -1.241305   -2.149540    0.000000
+H     1.241305   -2.149540    0.000000""",
+
+    "Ammonia": """4
+Ammonia molecule
+N     0.000000    0.000000    0.100000
+H     0.945000    0.000000   -0.266000
+H    -0.472500    0.818000   -0.266000
+H    -0.472500   -0.818000   -0.266000""",
+
+    "Carbon Dioxide": """3
+Carbon dioxide molecule
+C     0.000000    0.000000    0.000000
+O     0.000000    0.000000    1.160000
+O     0.000000    0.000000   -1.160000""",
+
+    "Hydrogen Peroxide": """4
+Hydrogen peroxide molecule
+O     0.000000    0.000000    0.000000
+O     1.450000    0.000000    0.000000
+H     0.000000    0.930000    0.000000
+H     1.450000   -0.930000    0.000000""",
+
+    "Formaldehyde": """4
+Formaldehyde molecule
+C     0.000000    0.000000    0.000000
+O     1.200000    0.000000    0.000000
+H    -0.550000    0.940000    0.000000
+H    -0.550000   -0.940000    0.000000""",
+
+    "Hydrogen Cyanide": """3
+Hydrogen cyanide molecule
+H     0.000000    0.000000    0.000000
+C     1.065000    0.000000    0.000000
+N     2.232000    0.000000    0.000000""",
+
+    "Acetylene": """4
+Acetylene molecule
+H     0.000000    0.000000    0.000000
+C     0.601000    0.000000    0.000000
+C     1.764000    0.000000    0.000000
+H     2.365000    0.000000    0.000000""",
+
+    "Ethylene": """6
+Ethylene molecule
+C     0.000000    0.000000    0.000000
+C     1.339000    0.000000    0.000000
+H    -0.540000    0.930000    0.000000
+H    -0.540000   -0.930000    0.000000
+H     1.879000    0.930000    0.000000
+H     1.879000   -0.930000    0.000000""",
+
+    "Ethane": """8
+Ethane molecule
+C     0.000000    0.000000    0.000000
+C     1.540000    0.000000    0.000000
+H    -0.540000    0.930000    0.000000
+H    -0.540000   -0.930000    0.000000
+H     0.000000    0.000000    1.090000
+H     2.080000    0.930000    0.000000
+H     2.080000   -0.930000    0.000000
+H     1.540000    0.000000   -1.090000""",
+
+    "Formic Acid": """5
+Formic acid molecule
+C     0.000000    0.000000    0.000000
+O     1.200000    0.000000    0.000000
+O    -0.600000    1.100000    0.000000
+H     1.700000    0.900000    0.000000
+H    -0.600000   -0.900000    0.000000""",
+
+    "Hydrogen Sulfide": """3
+Hydrogen sulfide molecule
+S     0.000000    0.000000    0.000000
+H     0.960000    0.000000    0.000000
+H    -0.480000    0.830000    0.000000""",
+
+    "Tetrahydrofuran": """13
+Tetrahydrofuran molecule
+O       1.216699382773870     -0.000516422279060     -0.000000629115220
+C      -1.016993686921708     -0.728737145702576     -0.227053769599122
+C      -1.016379073694511      0.729554513122363      0.227039749920194
+C       0.395888395971846     -1.160306071902647      0.143905791563541
+C       0.396849106350064      1.159943366322044     -0.143953936744947
+H      -1.782338327214497     -1.336082444384147      0.254184465508221
+H      -1.159922021048819     -0.787714532025205     -1.307880287340100
+H      -1.781241112969484      1.337526054547069     -0.254174631443963
+H      -1.159223957468540      0.788641683930875      1.307872257115590
+H       0.441717113009142     -1.507461993885669      1.181993316376597
+H       0.789985254249466     -1.947807118924544     -0.499943162908684
+H       0.442962196586526      1.507022288075474     -1.182056728365057
+H       0.791596740442480      1.947137848999537      0.499867568609654""",
+
+    "Pyrrole": """10
+Pyrrole molecule
+N       0.003181105319591     -1.154989666506124      0.000060405177869
+C      -1.117737448486888     -0.370847266235924     -0.000011684111207
+C       1.119766547077291     -0.364686948222411      0.000018496752116
+C      -0.713366217362578      0.937235325591941     -0.000096441964893
+C       0.708206650120975      0.941149612298515     -0.000053474487459
+H       0.005944376523274     -2.157707636293536     -0.000153625688957
+H      -2.102541509509273     -0.805490708525106      0.000110657494436
+H       2.106949265704444     -0.793899550618045      0.000097097601888
+H      -1.362506178052089      1.796728992178547     -0.000156325233850
+H       1.352603398906602      1.804207848609518     -0.000015105544776""",
+
+    "Dimethyl Ether": """9
+Dimethyl ether molecule
+O       0.000004977280923      0.530020309529034     -0.000005108317779
+C       1.164212882530410     -0.260593898872961      0.000001269096639
+C      -1.164190191714442     -0.260612616856000     -0.000020896710708
+H       1.210503469986643     -0.900685141083738      0.889522583088480
+H       2.020207692369726      0.410753932008613      0.000001864695406
+H       1.210505099946668     -0.900685096089216     -0.889519959770612
+H      -1.210516092616227     -0.900663538561855      0.889526642712922
+H      -1.210427870830911     -0.900750324054947     -0.889509722206098
+H      -2.020199970977986      0.410716373006091     -0.000096671211569""",
+
+    "AgCl": """2
+AgCl molecule
+Ag    0.000000    0.000000    0.000000
+Cl    0.000000    0.000000    2.280000""",
+
+    "AuCl": """2
+AuCl molecule
+Au    0.000000    0.000000    0.000000
+Cl    0.000000    0.000000    2.230000""",
+
+    "Cd dimer": """2
+Cd dimer
+Cd    0.000000    0.000000    0.000000
+Cd    0.000000    0.000000    2.980000""",
+
+}
+
+XC_FUNCTIONALS = {
+    "LDA": "LDA",
+    "HF": "HF",
+    "PBE": "PBE",
+    "PBESOL": "PBESOL",
+    "RPBE": "RPBE",
+    "PW91": "PW91",
+    "BP86": "BP86",
+    "BLYP": "BLYP",
+    "B3LYP": "B3LYP",
+    "PBE0": "PBE0",
+    "R2SCAN": "R2SCAN",
+    "TPSS": "TPSS",
+    "M06L": "M06L",
+    "TASK": "TASK",
+}
+
+PYSCF_XC_FUNCTIONALS = {
+    "LDA": "1,7",
+    "SVWN5": "1,7",
+    "SPZ": "1,9",
+    "SPZMOD": "1,10",
+    "SPW": "1,12",
+    "SPWMOD": "1,12",
+    "PBE": "101,130",
+    "PBESOL": "116,133",
+    "RPBE": "117,130",
+    "PW91": "109,134",
+    "BP86": "106,132",
+    "BLYP": "106,131",
+    "B3LYP": "B3LYP",
+    "PBE0": "PBE0",
+    "R2SCAN": "497,498",
+    "TPSS": "202,231",
+    "M06L": "203,233",
+    "TASK": "707,7",
+}
+
+BASIS_SETS = ["sto-3g", "sto-6g", "3-21G", "4-31G", "6-31G", "6-31+G", "6-31++G", "cc-pvDZ", "def2-SVP", "def2-TZVP"]
+
+# Order of the example molecules offered in the molecule picker ("Custom" means paste or upload).
+EXAMPLE_MOLECULE_CHOICES = ['Water', 'Acetone', 'Tetrahydrofuran', 'Pyrrole', 'Dimethyl Ether', 'Benzene', 'Carbon Dioxide', 'Hydrogen Peroxide', 'Formic Acid', 'Hydrogen Sulfide', 'Methane', 'AgCl', 'Cd dimer', 'Custom']
+
+# Teaching notes for the DFT Studio page: (family, rung on Jacob's ladder, one-line description).
+FUNCTIONAL_INFO = {
+    "LDA": ("LDA", 1, "Local density approximation: Slater exchange with VWN correlation, from the uniform electron gas."),
+    "HF": ("Hartree–Fock", 0, "Exact (non-local) exchange and no correlation: the mean-field reference that DFT improves on."),
+    "PBE": ("GGA", 2, "Perdew–Burke–Ernzerhof: a non-empirical GGA and a common default for molecules and solids."),
+    "PBESOL": ("GGA", 2, "PBE revised for solids and surfaces (better lattice constants than PBE)."),
+    "RPBE": ("GGA", 2, "Revised PBE by Hammer, Hansen and Nørskov, often used for adsorption energies."),
+    "PW91": ("GGA", 2, "Perdew–Wang 1991, the GGA that preceded PBE."),
+    "BP86": ("GGA", 2, "Becke 88 exchange with Perdew 86 correlation; popular for transition-metal chemistry."),
+    "BLYP": ("GGA", 2, "Becke 88 exchange with Lee–Yang–Parr correlation."),
+    "B3LYP": ("Hybrid", 4, "Three-parameter hybrid with 20% exact exchange; a classic for organic molecules."),
+    "PBE0": ("Hybrid", 4, "PBE with 25% exact exchange: a non-empirical hybrid."),
+    "R2SCAN": ("meta-GGA", 3, "Regularized-restored SCAN: a non-empirical meta-GGA that satisfies many exact constraints and converges smoothly."),
+    "TPSS": ("meta-GGA", 3, "Tao–Perdew–Staroverov–Scuseria non-empirical meta-GGA."),
+    "M06L": ("meta-GGA", 3, "Minnesota local meta-GGA by Zhao and Truhlar, fitted to main-group and transition-metal data."),
+    "TASK": ("meta-GGA", 3, "Meta-GGA exchange by Aschebrock and Kümmel, designed to improve band gaps; here with LDA correlation."),
+}
+
+BASIS_INFO = {
+    "sto-3g": "Minimal basis: one function per occupied atomic orbital, each a fit of 3 Gaussians. Fast but qualitative.",
+    "sto-6g": "Minimal basis with 6 Gaussians per function: better shapes, same size as STO-3G.",
+    "3-21G": "Small split-valence (double-ζ) basis: valence orbitals get two functions of different size.",
+    "4-31G": "Split-valence double-ζ basis with larger core contractions than 3-21G.",
+    "6-31G": "Widely used Pople split-valence double-ζ basis, without polarization functions.",
+    "6-31+G": "6-31G plus diffuse functions on heavy atoms, for anions, lone pairs and weak interactions.",
+    "6-31++G": "6-31G plus diffuse functions on heavy atoms and on hydrogen.",
+    "cc-pvDZ": "Dunning's correlation-consistent double-ζ basis with polarization functions.",
+    "def2-SVP": "Ahlrichs split-valence with polarization; effective core potentials replace inner electrons beyond Kr.",
+    "def2-TZVP": "Ahlrichs triple-ζ valence with polarization: close to production quality, and larger.",
+}
