@@ -8,27 +8,28 @@ CHEMRXIV_DOI = "https://doi.org/10.1021/acs.jpca.6c03727"
 CHEMRXIV_URL = f"https://pubs.acs.org/jpcafh/article/doi/10.1021/acs.jpca.6c03727/5298372/PyFock-A-Just-In-Time-Compiled-Gaussian-Basis-DFT"
 
 
+BACKGROUND_VIDEO_OPACITY = 0.04  # barely visible; it was 0.12
+MOBILE_BROWSER_TOKENS = ("iPhone", "iPad", "iPod", "Android")
+
+
 def set_background_video_css():
     st.markdown(
-        """
+        f"""
         <style>
-            #myVideo {
+            #myVideo {{
                 position: fixed;
                 right: 0;
                 bottom: 0;
                 min-width: 100%;
                 min-height: 100%;
-                opacity: 0.12;
+                opacity: {BACKGROUND_VIDEO_OPACITY};
                 pointer-events: none;
-            }
-            .content {
-                position: fixed;
-                bottom: 0;
-                background: rgba(0, 0, 0, 0.5);
-                color: #f1f1f1;
-                width: 100%;
-                padding: 20px;
-            }
+            }}
+            /* Never on phones and tablets (it misbehaves on iOS/iPadOS); this also
+               catches iPads whose Safari reports a desktop user agent. */
+            @media (hover: none) and (pointer: coarse) {{
+                #myVideo {{ display: none; }}
+            }}
         </style>
         """,
         unsafe_allow_html=True,
@@ -39,18 +40,44 @@ def embed_background_video():
     video_link = "https://raw.githubusercontent.com/manassharma07/Website_Files_for_PyFock/main/background_video_pyfock.mp4"
     st.sidebar.markdown(
         f"""
-        <video autoplay muted loop id="myVideo">
-            <source src="{video_link}">
-            Your browser does not support HTML5 video.
+        <video autoplay muted loop playsinline disablepictureinpicture id="myVideo" aria-hidden="true">
+            <source src="{video_link}" type="video/mp4">
         </video>
         """,
         unsafe_allow_html=True,
     )
 
 
+def _is_mobile_browser():
+    try:
+        user_agent = st.context.headers.get("User-Agent", "")
+    except Exception:
+        return False
+    return any(token in user_agent for token in MOBILE_BROWSER_TOKENS)
+
+
+def _remember_background_video_choice():
+    st.session_state.show_background_video = st.session_state._background_video_toggle
+
+
+def render_background_video_toggle():
+    # The toggle's own state is dropped when switching pages, so the choice lives in
+    # show_background_video and is copied into the widget on every run.
+    st.session_state._background_video_toggle = st.session_state.show_background_video
+    st.sidebar.toggle(
+        "Background video",
+        key="_background_video_toggle",
+        on_change=_remember_background_video_choice,
+        help="A faint animation behind the app. Never shown on phones and tablets.",
+    )
+
+
 def render_sidebar():
-    set_background_video_css()
-    embed_background_video()
+    if "show_background_video" not in st.session_state:
+        st.session_state.show_background_video = not _is_mobile_browser()
+    if st.session_state.show_background_video:
+        set_background_video_css()
+        embed_background_video()
 
     st.logo(
         "logo_crysx_pyfock_dark_mode_landscape_transparent.png",
@@ -158,6 +185,7 @@ conda install -c conda-forge pylibxc -y
 
     st.sidebar.markdown("---")
     st.sidebar.markdown("*Pure Python • Numba JIT • GPU Ready*")
+    render_background_video_toggle()
     import numba_kernel_cache
     if numba_kernel_cache.ACTIVE:
         st.sidebar.caption("⚡ Precompiled Numba kernels loaded")
