@@ -4,12 +4,12 @@
   "numba": "0.68.1",
   "pyfock": "0.2.7",
   "cpu_name": "generic",
-  "files": 378,
-  "kernels": 192,
-  "unpacked_bytes": 49728171,
-  "archive_sha256": "12f87759e0fcd0651c74b3d7776aee881117b4dc5bfd4a22f9a470907ca0a658",
+  "files": 431,
+  "kernels": 219,
+  "unpacked_bytes": 72909902,
+  "archive_sha256": "235bfe83585bb0201f50e97887dd872a25941f677bc7a55136165f23f1351a49",
   "parts": [
     "pyfock_kernels.tar.xz.part00"
   ],
-  "built": "2026-12-12 19:07 UTC"
+  "built": "2026-12-12 23:40 UTC"
 }
