@@ -1,3 +1,7 @@
+import base64
+import functools
+from pathlib import Path
+
 import streamlit as st
 
 
@@ -6,6 +10,43 @@ PYFOCK_PAPER_AUTHORS = "Manas Sharma and Marek Sierka"
 PYFOCK_PAPER_DATE = "August 2026"
 CHEMRXIV_DOI = "https://doi.org/10.1021/acs.jpca.6c03727"
 CHEMRXIV_URL = f"https://pubs.acs.org/jpcafh/article/doi/10.1021/acs.jpca.6c03727/5298372/PyFock-A-Just-In-Time-Compiled-Gaussian-Basis-DFT"
+
+
+LOGO_TEXT_LIGHT_THEME = "#04214e"  # navy of the "PyFock" lettering in the square brand logo
+LOGO_TEXT_MASK = Path(__file__).resolve().parent / "logo_pyfock_text_mask.png"
+
+
+@functools.lru_cache(maxsize=1)
+def _logo_text_mask_uri():
+    return "data:image/png;base64," + base64.b64encode(LOGO_TEXT_MASK.read_bytes()).decode("ascii")
+
+
+def set_logo_text_color_css():
+    """Repaint the logo's white "PyFock" lettering navy when the theme is light.
+
+    The logo image has white lettering for dark backgrounds. A mask of just the lettering
+    is laid over it and filled with light-dark(navy, white): Streamlit sets the sidebar's
+    and header's color-scheme from their background, so the colour follows the theme,
+    including live theme switches. Browsers without light-dark() keep the white lettering.
+    """
+    mask = _logo_text_mask_uri()
+    st.markdown(
+        f"""
+        <style>
+            [data-testid="stLogoLink"] {{ position: relative; display: block; width: fit-content; line-height: 0; }}
+            [data-testid="stLogoLink"] img {{ display: block; margin: 4px 8px 4px 0 !important; }}
+            [data-testid="stLogoLink"]::after {{
+                content: ""; position: absolute; inset: 4px 8px 4px 0; pointer-events: none;
+                background-color: #ffffff;
+                background-color: light-dark({LOGO_TEXT_LIGHT_THEME}, #ffffff);
+                -webkit-mask-image: url("{mask}"); mask-image: url("{mask}");
+                -webkit-mask-size: 100% 100%; mask-size: 100% 100%;
+                -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+            }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
 BACKGROUND_VIDEO_OPACITY = 0.04  # barely visible; it was 0.12
@@ -84,6 +125,7 @@ def render_sidebar():
         size="large",
         link="https://github.com/manassharma07/pyfock",
     )
+    set_logo_text_color_css()
 
     st.sidebar.markdown("### About PyFock")
     st.sidebar.markdown(
