@@ -163,7 +163,9 @@ def surface_name(key, homo, lumo):
 
 
 def forces_supported(dft):
-    return dft.converged and dft.xc != "HF" and getattr(dft, "exx_coef", 0.0) == 0 and dft.isDF
+    # PyFock's analytical gradient (DFT_Grad) covers every functional offered here: LDA, GGA, meta-GGA,
+    # HF and global hybrids, with or without density fitting. It only needs a converged SCF.
+    return bool(dft.converged)
 
 
 def energy_text(value_ha, unit, digits=8):
@@ -449,7 +451,7 @@ def property_task(task, area):
             property_task({"kind": "cube", "orbital": index}, area)
         return
     if kind == "forces" and not forces_supported(dft):
-        area.info("Forces were skipped: analytical forces need converged, density-fitted, pure DFT (not HF or hybrids).")
+        area.info("Forces were skipped: they need a converged SCF.")
         return
     if kind == "cube":
         resolution = int(st.session_state.ds_res)
@@ -759,9 +761,6 @@ with work_col:
                                      help=f"The hosted app allows up to {MAX_OPTIMIZATION_CYCLES} cycles; run the GUI locally for more.")
             st.caption(f"{OPTIMIZER_HELP[st.session_state.ds_optimizer]} The hosted app allows {MAX_OPTIMIZATION_CYCLES} cycles and "
                        f"120 basis functions; [run the GUI locally]({GUI_GITHUB_URL}) for longer optimizations.")
-            if is_hf or FUNCTIONAL_INFO[xc_now][0] == "Hybrid":
-                st.caption(":orange[PyFock has no analytical forces for HF and hybrids, so each cycle needs many extra SCF runs "
-                           "(numerical forces). A pure functional is much faster.]")
         st.pills("Then compute at the optimized structure" if optimizing else "Also compute after the SCF",
                  ["Forces", "Dipole", "HOMO & LUMO", "Density", "PySCF check"],
                  selection_mode="multi", key="ds_also", on_change=_store, args=("ds_also",),
@@ -1025,7 +1024,7 @@ with work_col:
             st.markdown("Forces are the negative gradient of the energy with respect to each nuclear position: they show where every atom is pushed.")
             st.button("Compute forces", icon=":material/arrow_outward:", disabled=not supported, on_click=queue, args=({"kind": "forces"},))
             if not supported:
-                st.caption("PyFock analytical forces require converged, density-fitted, pure DFT. HF and hybrids currently require numerical forces with additional SCF runs.")
+                st.caption("Forces need a converged SCF.")
         else:
             forces = np.asarray(result["forces"])
             table = pd.DataFrame(forces, columns=["Fx (Ha/Bohr)", "Fy (Ha/Bohr)", "Fz (Ha/Bohr)"])

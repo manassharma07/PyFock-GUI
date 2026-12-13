@@ -21,7 +21,6 @@ FAILURES = []
 
 XC_ALL = ["LDA", "HF", "PBE", "PBESOL", "RPBE", "PW91", "BP86", "BLYP", "B3LYP", "PBE0",
           "R2SCAN", "TPSS", "M06L", "TASK"]
-NO_ANALYTIC_FORCES = {"HF", "B3LYP", "PBE0"}
 BASIS_ALL = ["sto-3g", "sto-6g", "3-21G", "4-31G", "6-31G", "6-31+G", "6-31++G", "cc-pvDZ",
              "def2-SVP", "def2-TZVP"]
 
@@ -82,7 +81,7 @@ def home_setup(at, molecule, basis, xc, ao="SAO", guess="sano", grid=3, d3=False
 def home(molecule, basis, xc, ao="SAO", guess="sano", grid=3, forces=True, dipole=True, cubes=True, d3=False):
     at = page("Home.py")
     home_setup(at, molecule, basis, xc, ao, guess, grid, d3)
-    also = (["Forces"] if forces and xc not in NO_ANALYTIC_FORCES else []) + (["Dipole"] if dipole else []) \
+    also = (["Forces"] if forces else []) + (["Dipole"] if dipole else []) \
         + (["HOMO & LUMO", "Density"] if cubes else [])
     widget(at, "button_group", "Also compute after the SCF").set_value(also)
     at.run()

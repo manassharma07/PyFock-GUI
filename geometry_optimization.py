@@ -4,6 +4,7 @@ from io import StringIO
 from pathlib import Path
 import tempfile
 import time
+import warnings
 
 import numpy as np
 from ase.calculators.singlepoint import SinglePointCalculator
@@ -22,6 +23,10 @@ from ase.optimize import (
 
 
 MAX_OPTIMIZATION_CYCLES = 10
+# PyFockCalculator falls back to finite-difference forces (6N extra SCFs per step) when the analytical
+# gradient is unavailable, and only warns. The GUI optimizes with analytical forces only, so the warning
+# is raised as an error instead, before any finite-difference SCF runs.
+NUMERICAL_FALLBACK = "Analytical gradients are not available"
 MAX_BASIS_FUNCTIONS = 120
 EV_PER_HARTREE = 27.211386245988
 
@@ -162,7 +167,14 @@ def run_optimization(settings, on_step=None):
                 on_step(records)
 
         optimizer.attach(record, interval=1)
-        converged = bool(optimizer.run(fmax=float(settings["fmax"]), steps=max_cycles))
+        warnings.filterwarnings("error", message=NUMERICAL_FALLBACK)  # re-adding the same filter is a no-op
+        try:
+            converged = bool(optimizer.run(fmax=float(settings["fmax"]), steps=max_cycles))
+        except UserWarning as exc:
+            if NUMERICAL_FALLBACK not in str(exc):
+                raise
+            raise ValueError(str(exc).split(". Falling back")[0] + ". Geometry optimization here uses analytical "
+                             "forces only.") from None
         if not frames:
             record()
         force_method = atoms.calc.pyfock_results.get("force_method_used", "unknown")

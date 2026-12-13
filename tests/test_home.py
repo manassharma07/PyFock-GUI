@@ -113,16 +113,20 @@ class HomePageTest(unittest.TestCase):
             self.assertTrue(any("hosted limit is 120" in e.value for e in app.error))
             self.assertNotIn("ds_result", app.session_state)
 
-    def test_hybrid_skips_forces(self):
+    def test_hf_and_hybrids_get_analytical_forces(self):
+        # PyFock's DFT_Grad covers HF and global hybrids, so they are not held back
         with patch("calculation_workflow.run_scf", side_effect=fake_scf), \
-             patch("calculation_workflow.calculate_forces") as forces:
+             patch("calculation_workflow.calculate_forces", return_value=np.full((3, 3), 0.01)) as forces:
             app = AppTest.from_file(PAGE).run(timeout=60)
-            next(w for w in app.selectbox if w.label == "Functional").set_value("PBE0").run()
-            self.pills(app).set_value(["Forces"]).run()
-            self.button(app, "Run SCF").click().run()
-            self.assertFalse(app.exception)
-            forces.assert_not_called()
-            self.assertTrue(self.button(app, "Compute forces").disabled)
+            for functional in ("PBE0", "HF"):
+                next(w for w in app.selectbox if w.label == "Functional").set_value(functional).run()
+                self.pills(app).set_value(["Forces"]).run()
+                self.button(app, "Run SCF").click().run()
+                self.assertFalse(app.exception)
+                self.assertEqual(app.session_state.ds_result["settings"]["xc_functional"], functional)
+                self.assertIsNotNone(app.session_state.ds_result["forces"])
+            self.assertEqual(forces.call_count, 2)
+            self.assertFalse(any("numerical forces" in c.value for c in app.caption))
 
     def test_failed_property_can_retry_without_losing_scf(self):
         with patch("calculation_workflow.run_scf", side_effect=fake_scf) as scf, \
