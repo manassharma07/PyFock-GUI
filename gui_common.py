@@ -137,6 +137,31 @@ def render_background_video_toggle():
     )
 
 
+def _remember_cores():
+    st.session_state.gui_ncores = st.session_state._gui_ncores_slider
+
+
+def render_local_settings():
+    """Running on your own computer: choose the CPU cores; the hosted app's limits are off."""
+    import deployment
+    if deployment.hosted():
+        return
+    if "gui_ncores" not in st.session_state:
+        st.session_state.gui_ncores = deployment.default_cores()
+    # Like the video toggle, the slider's own state is dropped when switching pages.
+    st.session_state._gui_ncores_slider = min(int(st.session_state.gui_ncores), deployment.max_cores())
+    st.sidebar.markdown("### :material/computer: Running locally")
+    if deployment.max_cores() > 1:
+        st.sidebar.slider(
+            "CPU cores", 1, deployment.max_cores(), key="_gui_ncores_slider", on_change=_remember_cores,
+            help="Cores PyFock uses for every calculation on every page. The default is this machine's physical "
+                 "cores. The downloadable scripts use the same number.",
+        )
+    st.sidebar.caption("The hosted app's limits on system size, SCF iterations and optimization cycles are off, so "
+                       "large calculations can take long and use a lot of memory.")
+    st.sidebar.markdown("---")
+
+
 def render_sidebar():
     if "show_background_video" not in st.session_state:
         st.session_state.show_background_video = not _is_mobile_browser()
@@ -150,6 +175,7 @@ def render_sidebar():
         link="https://github.com/manassharma07/pyfock",
     )
     set_logo_text_color_css()
+    render_local_settings()
 
     st.sidebar.markdown("### About PyFock")
     st.sidebar.markdown(

@@ -46,7 +46,7 @@ Interactive 3D structure viewing with a small built-in WebGL viewer (`mol_viewer
 
 ### Geometry Optimization
 
-Choose **Optimize geometry** as the task on the Home page to couple PyFock energies and forces to ASE optimizers including BFGS, BFGSLineSearch, LBFGS, LBFGSLineSearch, FIRE, FIRE2, GPMin, MDMin, and ODE12r. Progress is shown live; afterwards the optimized structure becomes the molecule, its energy and any requested properties are computed there, and the 3D view holds the whole path with per-frame forces. The Optimization tab shows the convergence history and exports the final structure (XYZ, extXYZ), the full trajectory as extXYZ with energy and forces at every frame, and a reproduction script. The hosted app limits each run to 10 optimization cycles and 120 basis functions; local runs can increase these limits in the generated reproduction script.
+Choose **Optimize geometry** as the task on the Home page to couple PyFock energies and forces to ASE optimizers including BFGS, BFGSLineSearch, LBFGS, LBFGSLineSearch, FIRE, FIRE2, GPMin, MDMin, and ODE12r. Progress is shown live; afterwards the optimized structure becomes the molecule, its energy and any requested properties are computed there, and the 3D view holds the whole path with per-frame forces. The Optimization tab shows the convergence history and exports the final structure (XYZ, extXYZ), the full trajectory as extXYZ with energy and forces at every frame, and a reproduction script. The hosted app limits each run to 10 optimization cycles and 120 basis functions; run locally, the GUI has no such limits.
 
 ### Input/Output
 
@@ -101,7 +101,7 @@ Select an example molecule or paste custom XYZ coordinates. Choose the basis set
 
 Forces and geometry optimizations use PyFock's analytical gradients, which cover every functional offered (LDA, GGA, meta-GGA, HF and global hybrids) and need a converged SCF. The GUI never falls back to finite-difference forces. Changing any initial DFT setting clears the previous SCF results, input script, output log, and derived properties; run SCF again to obtain results for the new settings. Display-only changes retain saved results. Reloading or closing the session loses the saved calculation.
 
-The Home page, **DFT using PyFock**, is built around one interactive 3D view: setup sits beside the view, and results are in tabs (Summary, Optimization, Orbitals, Convergence, Forces, Dipole, Benchmark, Data, History, Learn). Properties can be computed in the same run as the SCF, energies shown in several units, orbitals picked on a clickable level diagram, runs compared in a session history, and all results downloaded as JSON; the Learn tab explains the theory behind each step. The page works on desktops, tablets and phones.
+The Home page, **DFT using PyFock**, is built around one interactive 3D view: setup sits beside the view, and results are in tabs (Summary, Optimization, Orbitals, Convergence, Forces, Dipole, Benchmark, Data, History, Learn). Properties can be computed in the same run as the SCF, energies shown in several units, orbitals picked on a clickable level diagram, runs compared in a session history, and everything a calculation produced (input script, output log, structures, results JSON, density matrix, orbital energies, forces, cube files and the optimization that led to the structure) downloaded as one ZIP from the Data tab; the Learn tab explains the theory behind each step. The page works on desktops, tablets and phones.
 
 For a geometry relaxation, choose **Optimize geometry** under *3 · Run*, pick an ASE optimizer and the maximum-force criterion, and start the run. Properties ticked under *Then compute at the optimized structure* are computed after the relaxation; **Restore starting structure** in the Optimization tab brings the original structure back.
 
@@ -133,7 +133,9 @@ The hosted app skips most of this compilation: `numba_cache/` holds the PyFock k
 
 ### System Limits
 
-The cloud GUI limits calculations to roughly 120 basis functions and geometry optimizations to 10 cycles. Local runs can handle much larger systems and longer optimizations depending on memory, CPU/GPU hardware, and basis size.
+The hosted app runs on a small shared machine, so it uses one CPU core and limits calculations to 120 basis functions (40 on the Molecular Integrals page), 50 SCF iterations and 10 geometry optimization cycles.
+
+Run locally, the GUI detects that it is not on Streamlit Community Cloud and lifts all of these limits; how far you can go then depends on your memory, CPU/GPU and basis size. A **CPU cores** slider appears in the sidebar (default: the machine's physical cores) and applies to every page and to the downloaded scripts. To force either behavior, set `PYFOCK_GUI_MODE=hosted` (keep the limits, e.g. on a public server of your own) or `PYFOCK_GUI_MODE=local` before `streamlit run Home.py`.
 
 ### Recommended Settings
 

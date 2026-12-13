@@ -7,6 +7,8 @@ import time
 
 import numpy as np
 
+import deployment
+
 
 @functools.lru_cache(maxsize=1)
 def gpu_status():
@@ -44,8 +46,7 @@ def run_scf(settings):
         xyz_path.write_text(settings['xyz_content'])
         mol = Mol(coordfile=str(xyz_path))
         basis = Basis(mol, {'all': Basis.load(mol=mol, basis_name=settings['basis_set'])})
-        if basis.bfs_nao > 120:
-            raise ValueError(f'This system has {basis.bfs_nao} basis functions; the hosted limit is 120.')
+        deployment.check_size(int(basis.bfs_nao))
         auxbasis = Basis(mol, {'all': Basis.load(mol=mol, basis_name=settings['auxbasis'])})
         dispersion = settings.get('dispersion')
         on_gpu = use_gpu_for(settings)

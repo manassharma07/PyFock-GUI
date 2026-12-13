@@ -7,6 +7,8 @@ import time
 import warnings
 
 import numpy as np
+
+import deployment
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.io import write as ase_write
 from ase.optimize import (
@@ -22,12 +24,11 @@ from ase.optimize import (
 )
 
 
-MAX_OPTIMIZATION_CYCLES = 10
+MAX_OPTIMIZATION_CYCLES = 10  # the hosted app's limit (deployment.HOSTED_LIMITS)
 # PyFockCalculator falls back to finite-difference forces (6N extra SCFs per step) when the analytical
 # gradient is unavailable, and only warns. The GUI optimizes with analytical forces only, so the warning
 # is raised as an error instead, before any finite-difference SCF runs.
 NUMERICAL_FALLBACK = "Analytical gradients are not available"
-MAX_BASIS_FUNCTIONS = 120
 EV_PER_HARTREE = 27.211386245988
 
 OPTIMIZERS = {
@@ -144,9 +145,7 @@ def run_optimization(settings, on_step=None):
         mol = Mol(coordfile=str(input_path), charge=0)
         basis = Basis(mol, {"all": Basis.load(mol=mol, basis_name=settings["basis_set"])})
         basis_functions = int(basis.bfs_nao)
-        if basis_functions > MAX_BASIS_FUNCTIONS:
-            raise ValueError(f"This system has {basis_functions} basis functions; the hosted limit is "
-                             f"{MAX_BASIS_FUNCTIONS}. Use a smaller molecule or basis set, or run the GUI locally.")
+        deployment.check_size(basis_functions)
 
         atoms = start.copy()
         atoms.calc = PyFockCalculator(**calculator_options(settings, run_path / "calculation"))

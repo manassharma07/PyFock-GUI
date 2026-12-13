@@ -9,6 +9,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from ase.io import read as ase_read
 from opt_einsum import contract
+import deployment
 from gui_common import render_sidebar
 import mol_viewer
 
@@ -750,11 +751,11 @@ with settings_cols[1]:
 with settings_cols[2]:
     max_points = st.select_slider(
         "Evaluation points",
-        options=[250, 500, 1000, 2000, 4000],
+        options=deployment.XC_POINTS[deployment.mode()],
         value=1000,
     )
 functional_label = st.selectbox("XC functional", list(FUNCTIONALS), index=1)
-ncores = DEFAULT_NCORES
+ncores = deployment.cores(hosted_cores=DEFAULT_NCORES)
 
 run_clicked = st.button("Generate grid and evaluate XC", type="primary", use_container_width=True)
 

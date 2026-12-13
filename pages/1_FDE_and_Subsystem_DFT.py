@@ -17,6 +17,7 @@ import plotly.graph_objects as go
 import streamlit as st
 from ase.data.colors import jmol_colors
 
+import deployment
 import mol_viewer
 from calculation_workflow import gpu_status, use_gpu_for
 from dft_options import BASIS_INFO, BASIS_SETS, EMBEDDING_EXAMPLES, EMBEDDING_FUNCTIONALS, FUNCTIONAL_INFO, KINETIC_FUNCTIONALS
@@ -27,7 +28,6 @@ st.set_page_config(page_title="FDE and subsystem DFT · PyFock GUI", page_icon=s
 render_sidebar()
 
 HA_TO_KCAL = 627.5094740631
-NCORES = 1
 METHODS = {"FDE": "Frozen-density embedding (FDE)", "sDFT": "Subsystem DFT (sDFT)"}
 PALETTE = ["#4c78a8", "#f58518", "#54a24b", "#e45756", "#72b7b2", "#eeca3b", "#b279a2", "#ff9da6", "#9d755d", "#bab0ac"]
 EXAMPLE_CHOICES = list(EMBEDDING_EXAMPLES) + ["Custom"]
@@ -140,7 +140,7 @@ settings = dict(
     kedf=st.session_state.em_kedf, basis_set=st.session_state.em_basis, auxbasis=st.session_state.em_aux,
     grid_level=int(st.session_state.em_grid), conv_crit=float(st.session_state.em_conv), max_iterations=int(st.session_state.em_maxit),
     fat_cycles=int(st.session_state.em_fat) if method == "FDE" else 0, basis_expansion=st.session_state.em_expansion,
-    harris_step=bool(st.session_state.em_harris), use_sao_basis=st.session_state.em_ao == "SAO", ncores=NCORES,
+    harris_step=bool(st.session_state.em_harris), use_sao_basis=st.session_state.em_ao == "SAO", ncores=deployment.cores(),
 )
 problem = None
 if atoms is not None:
@@ -155,7 +155,10 @@ if atoms is not None:
     elif settings["harris_step"] and settings["xc_env"] is not None:
         problem = "The Harris step needs one functional for the whole system: set the environment functional to “Same”."
 if st.session_state.get("em_result") is not None and st.session_state.em_result["settings"] != settings:
-    st.session_state.pop("em_result")
+    if {**st.session_state.em_result["settings"], "ncores": settings["ncores"]} == settings:
+        st.session_state.em_result["settings"]["ncores"] = settings["ncores"]  # only the core count changed: keep the results
+    else:
+        st.session_state.pop("em_result")
 gpu_wanted = bool(st.session_state.em_gpu)
 gpu_here, gpu_reason = gpu_status()
 
@@ -264,7 +267,7 @@ with work_col:
                            on_change=_store, args=("em_active",), disabled=not fragments,
                            help="The fragment(s) whose orbitals are optimized in the embedding potential. All other fragments form the environment.")
             fde_cols = st.columns(2)
-            fde_cols[0].number_input("Freeze-and-thaw cycles", min_value=0, max_value=6, key="em_fat", on_change=_store, args=("em_fat",),
+            fde_cols[0].number_input("Freeze-and-thaw cycles", min_value=0, max_value=deployment.limit("freeze_and_thaw_cycles"), key="em_fat", on_change=_store, args=("em_fat",),
                                      help="0: the environment keeps the density of its isolated calculation. Each cycle relaxes the environment "
                                           "in the active density, then the active subsystem again, until the energy stops changing.")
             fde_cols[1].selectbox("Environment functional", ["Same"] + EMBEDDING_FUNCTIONALS, key="em_xc_env", on_change=_store,
@@ -280,7 +283,9 @@ with work_col:
                        format_func=lambda k: k if FUNCTIONAL_INFO[k][0] == k else f"{k} · {FUNCTIONAL_INFO[k][0]}",
                        help="Exchange–correlation functional of the subsystems. The non-additive XC term uses its LDA/GGA part.")
         right.selectbox("Basis set", BASIS_SETS, key="em_basis", on_change=_store, args=("em_basis",),
-                        help="The hosted app allows up to 120 basis functions for the whole system.")
+                        help="Gaussian functions that build each subsystem's orbitals."
+                             + (f" The hosted app allows up to {deployment.HOSTED_LIMITS['basis_functions']} basis functions "
+                                "for the whole system." if deployment.hosted() else ""))
         st.selectbox("Kinetic-energy functional", list(KINETIC_FUNCTIONALS), key="em_kedf", on_change=_store, args=("em_kedf",),
                      format_func=lambda k: f"{k} · {KINETIC_FUNCTIONALS[k]}",
                      help="Approximates the non-additive kinetic energy T_s[ρ] − Σ T_s[ρ_I], the one term no subsystem's orbitals give exactly.")
@@ -292,7 +297,7 @@ with work_col:
                           help="Density fitting of the total density for the Coulomb term.")
             st.slider("Integration grid level", 0, 5, key="em_grid", on_change=_store, args=("em_grid",))
             st.number_input("Convergence criterion (Ha)", min_value=1e-8, max_value=1e-3, key="em_conv", format="%.1e", on_change=_store, args=("em_conv",))
-            st.number_input("Max iterations (per SCF / cycles)", min_value=5, max_value=100, key="em_maxit", on_change=_store, args=("em_maxit",))
+            st.number_input("Max iterations (per SCF / cycles)", min_value=5, max_value=deployment.limit("embedding_iterations"), key="em_maxit", on_change=_store, args=("em_maxit",))
             st.radio("Basis expansion", ["monomolecular", "supermolecular"], key="em_expansion", on_change=_store, args=("em_expansion",),
                      horizontal=True, help="Monomolecular: each subsystem uses the basis functions of its own atoms (cheap, the usual choice). "
                                            "Supermolecular: every subsystem uses all basis functions (more accurate, costlier than Kohn–Sham).")

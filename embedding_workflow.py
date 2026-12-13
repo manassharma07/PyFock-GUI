@@ -6,10 +6,11 @@ import tempfile
 import time
 
 import numpy as np
+
+import deployment
 from ase.data import covalent_radii
 from ase.io import read
 
-MAX_BASIS_FUNCTIONS = 120
 FDE_ENERGY_TERMS = [
     ("kinetic", "Kinetic (subsystems)"), ("nuclear_attraction", "Nuclear attraction"), ("ecp", "ECP"),
     ("coulomb", "Coulomb (J)"), ("xc_active", "XC, active subsystem"), ("xc_env", "XC, environment"),
@@ -69,9 +70,7 @@ def run_embedding(settings):
         path.write_text(settings["xyz_content"].strip() + "\n", encoding="utf-8")
         mol = Mol(coordfile=str(path))
         basis = Basis(mol, {"all": Basis.load(mol=mol, basis_name=settings["basis_set"])})
-        if basis.bfs_nao > MAX_BASIS_FUNCTIONS:
-            raise ValueError(f"This system has {basis.bfs_nao} basis functions; the hosted limit is {MAX_BASIS_FUNCTIONS}. "
-                             "Use a smaller system or basis set, or run the GUI locally.")
+        deployment.check_size(int(basis.bfs_nao))
         auxbasis = Basis(mol, {"all": Basis.load(mol=mol, basis_name=settings["auxbasis"])})
         common = dict(auxbasis=auxbasis, xc=settings["xc"], kedf=settings["kedf"], conv_crit=float(settings["conv_crit"]),
                       gridsLevel=int(settings["grid_level"]), ncores=int(settings["ncores"]),

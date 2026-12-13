@@ -1,4 +1,5 @@
 """The Home page ("DFT using PyFock") with PyFock replaced by fakes, so the tests run in seconds."""
+import json
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -49,6 +50,23 @@ class HomePageTest(unittest.TestCase):
     def button(self, app, label):
         return next(b for b in app.button if b.label == label)
 
+    def archive(self, app):
+        import io
+        import zipfile
+        _, folder, data, _ = app.session_state.ds_result["archive"]
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            names = [n.split("/", 1)[1] for n in archive.namelist()]
+            self.assertTrue(all(n.startswith(folder + "/") for n in archive.namelist()))
+            compile(archive.read(f"{folder}/input.py"), "input.py", "exec")
+            if f"{folder}/optimization/optimize.py" in archive.namelist():
+                compile(archive.read(f"{folder}/optimization/optimize.py"), "optimize.py", "exec")
+            json.loads(archive.read(f"{folder}/results.json"))
+            readme = archive.read(f"{folder}/README.txt").decode()
+            for name in names:
+                if not name.startswith("cubes/") and name != "README.txt":
+                    self.assertIn(name, readme)
+        return names
+
     def pills(self, app):
         return next(p for p in app.button_group if p.label in ("Also compute after the SCF", "Then compute at the optimized structure"))
 
@@ -96,6 +114,14 @@ class HomePageTest(unittest.TestCase):
             self.assertEqual(history[0]["Task"], "SCF")
             self.assertIsNotNone(history[0]["|μ| (D)"])
             self.assertIsNotNone(history[0]["max |F| (Ha/Bohr)"])
+
+            # The Data tab's zip holds every file produced so far
+            names = self.archive(app)
+            for name in ("README.txt", "input.py", "output.txt", "structure.xyz", "results.json", "density_matrix.csv",
+                         "orbital_energies.csv", "forces.csv", "cubes/MO_4_40.cube", "cubes/MO_5_40.cube", "cubes/density_40.cube"):
+                self.assertIn(name, names)
+            self.assertFalse(any(n.startswith("optimization/") for n in names))
+            self.assertTrue(any(b.label == "Download everything (ZIP)" for b in app.get("download_button")))
 
             next(w for w in app.selectbox if w.label == "Basis set").set_value("6-31G").run()
             self.assertFalse(app.exception)
@@ -167,6 +193,9 @@ class HomePageTest(unittest.TestCase):
             self.assertEqual(dipole.call_count, 1)
             self.assertEqual([row["Task"] for row in app.session_state.ds_history], ["Optimization", "SCF"])
             self.assertTrue(any(b.label == "Optimization script" for b in app.get("download_button")))
+            names = self.archive(app)  # the SCF ran on the optimized structure, so the optimization is in the zip
+            for name in ("optimization/trajectory.extxyz", "optimization/optimized_structure.xyz", "optimization/optimize.py"):
+                self.assertIn(name, names)
             compile(build_reproduction_script(
                 xyz_content=opt["start_xyz"], optimizer_name="LBFGS", force_convergence=0.02, functional="PBE",
                 basis_set="sto-3g", auxiliary_basis="def2-universal-jfit", scf_convergence=1e-6, scf_max_iterations=20,

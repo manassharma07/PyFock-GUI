@@ -12,6 +12,7 @@ import plotly.graph_objects as go
 import plotly.express as px
 from plotly.subplots import make_subplots
 import pyfock
+import deployment
 from gui_common import render_sidebar
 import mol_viewer
 
@@ -283,8 +284,10 @@ if st.button("🧮 Calculate Integrals", type="primary", use_container_width=Tru
         
         n_basis = basis.bfs_nao
         st.info(f"✓ System has {n_basis} basis functions")
-        if n_basis > 40:
-            st.error(f"❌ This system has {n_basis} basis functions, exceeding the limit of 40. Please use a smaller basis set or fewer atoms.")
+        cap = deployment.limit("integral_basis_functions")
+        if cap is not None and n_basis > cap:
+            st.error(f"❌ This system has {n_basis} basis functions; the hosted app allows {cap} on this page. Please use a "
+                     "smaller basis set or fewer atoms, or run the GUI on your own computer, where there is no limit.")
             os.unlink(xyz_file)
             st.stop()
         

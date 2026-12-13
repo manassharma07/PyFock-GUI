@@ -14,12 +14,13 @@ import urllib.parse
 import urllib.request
 
 import numpy as np
+
+import deployment
 from ase.data import atomic_numbers, covalent_radii
 
 PUG = "https://pubchem.ncbi.nlm.nih.gov/rest/pug"
 TIMEOUT = 20
 HEADERS = {"User-Agent": "PyFock-GUI/1.0 (molecule import; https://github.com/manassharma07/PyFock-GUI)"}
-MAX_ATOMS = 400
 
 
 class PubChemError(Exception):
@@ -69,8 +70,10 @@ def parse_sdf(sdf):
     if len(lines) < 4 or "V2000" not in lines[3]:
         raise PubChemError("PubChem returned a structure in a format this importer does not read.")
     natoms, nbonds = int(lines[3][0:3]), int(lines[3][3:6])
-    if natoms > MAX_ATOMS:
-        raise PubChemError(f"This compound has {natoms} atoms, too many for the GUI (at most {MAX_ATOMS}).")
+    try:
+        deployment.check_size(natoms, "pubchem_atoms", "atoms")
+    except ValueError as exc:
+        raise PubChemError(str(exc)) from None
     symbols, positions, bonds, charge = [], [], [], 0
     for line in lines[4:4 + natoms]:
         parts = line.split()

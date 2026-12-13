@@ -28,6 +28,7 @@ from dft_options import (
     BASIS_INFO, BASIS_SETS, D3_DAMPING, D3_DAMPING_LABELS, EXAMPLE_MOLECULE_CHOICES, EXAMPLE_MOLECULES,
     FUNCTIONAL_INFO, PYSCF_XC_FUNCTIONALS, XC_FUNCTIONALS,
 )
+import deployment
 from geometry_optimization import MAX_OPTIMIZATION_CYCLES, OPTIMIZER_HELP, OPTIMIZERS, build_reproduction_script
 from gui_common import PYFOCK_ICON, page_title, render_sidebar
 
@@ -46,13 +47,12 @@ AU_TO_DEBYE = 2.541746473
 HA_PER_BOHR_TO_EV_PER_ANG = HA_TO_EV / 0.529177210903
 VIEWER_HEIGHT = 540
 MAX_VIEWER_SURFACES = 6
-NCORES = 1  # the hosted app runs on a small shared machine
 TASKS = ["Single point", "Optimize geometry"]
 DEFAULTS = {
     "ds_molecule": "Water", "ds_xyz_custom": "", "ds_xc": "LDA", "ds_basis": "sto-3g", "ds_ao": "SAO",
     "ds_aux": "def2-universal-jfit", "ds_grid": 3, "ds_guess": "sano", "ds_conv": 1e-6, "ds_maxit": 20,
     "ds_also": [], "ds_res": 40, "ds_arrow_scale": 1.0, "ds_unit": "Ha", "ds_orbital": None,
-    "ds_task": TASKS[0], "ds_optimizer": "LBFGS", "ds_fmax": 0.02, "ds_max_cycles": MAX_OPTIMIZATION_CYCLES,
+    "ds_task": TASKS[0], "ds_optimizer": "LBFGS", "ds_fmax": 0.02, "ds_max_cycles": MAX_OPTIMIZATION_CYCLES if deployment.hosted() else deployment.LOCAL_OPTIMIZATION_CYCLES,
     "ds_d3": False, "ds_d3_damping": "d3bj", "ds_d3_atm": False, "ds_gpu": False,
     "ds_pubchem_query": "", "ds_pubchem_kind": "Name or CID",
 }
@@ -166,6 +166,142 @@ def forces_supported(dft):
     # PyFock's analytical gradient (DFT_Grad) covers every functional offered here: LDA, GGA, meta-GGA,
     # HF and global hybrids, with or without density fitting. It only needs a converged SCF.
     return bool(dft.converged)
+
+
+def orbital_energy_table(dft, homo, lumo):
+    energies = np.asarray(dft.mo_energies, dtype=float)
+    return pd.DataFrame({
+        "Orbital": np.arange(len(energies)),
+        "Label": [orbital_tag(i, homo, lumo) for i in range(len(energies))],
+        "Energy (Ha)": energies,
+        "Energy (eV)": energies * HA_TO_EV,
+        "Occupation": dft.mo_occupations,
+    })
+
+
+def forces_table(forces, symbols):
+    forces = np.asarray(forces)
+    table = pd.DataFrame(forces, columns=["Fx (Ha/Bohr)", "Fy (Ha/Bohr)", "Fz (Ha/Bohr)"])
+    table.insert(0, "Atom", [f"{symbol}{i + 1}" for i, symbol in enumerate(symbols)])
+    table["|F| (Ha/Bohr)"] = np.linalg.norm(forces, axis=1)
+    return table
+
+
+def cube_filename(key):
+    index, resolution = key
+    return f"density_{resolution}.cube" if index is None else f"MO_{index}_{resolution}.cube"
+
+
+def optimization_script(opt, use_gpu):
+    o = opt["settings"]
+    return build_reproduction_script(
+        xyz_content=opt["start_xyz"], optimizer_name=o["optimizer"], force_convergence=o["fmax"],
+        functional=o["xc_functional"], basis_set=o["basis_set"], auxiliary_basis=o["auxbasis"].strip() or "def2-universal-jfit",
+        scf_convergence=o["conv_crit"], scf_max_iterations=o["max_iterations"], use_sao_basis=o["use_sao_basis"],
+        grid_level=o["grid_level"], initial_guess=o["initial_guess"], ncores=o["ncores"], max_cycles=o["max_cycles"],
+        dispersion=o["dispersion"], use_gpu=use_gpu,
+    )
+
+
+def results_summary(result, homo, lumo):
+    dft = result["dft"]
+    return {
+        "settings": result["settings"],
+        "pyfock_version": __import__("pyfock").__version__,
+        "converged": bool(dft.converged), "iterations": int(dft.niter), "wall_time_s": float(result["elapsed"]),
+        "ran_on": device_text(result.get("ran_on_gpu")),
+        "total_energy_Ha": float(result["energy"]),
+        "dispersion_energy_Ha": float(result.get("dispersion_energy", 0.0)),
+        "energy_components_Ha": {
+            "kinetic": dft.Kinetic_energy, "nuclear_electron": dft.Nuc_energy, "coulomb": dft.J_energy,
+            "exchange_correlation": dft.XC_energy, "nuclear_repulsion": dft.Nuclear_repulsion_energy,
+            "exact_exchange": getattr(dft, "Exx_energy", 0.0), "ecp": getattr(dft, "ECP_energy", 0.0),
+        },
+        "homo_index": homo, "lumo_index": lumo,
+        "mo_energies_Ha": np.asarray(dft.mo_energies).tolist(), "mo_occupations": np.asarray(dft.mo_occupations).tolist(),
+        "scf_energies_Ha": np.asarray(dft.scf_energies, dtype=float).tolist(),
+        "forces_Ha_per_Bohr": None if result["forces"] is None else np.asarray(result["forces"]).tolist(),
+        "dipole_Debye": None if result["dipole"] is None else (np.asarray(result["dipole"]) * AU_TO_DEBYE).tolist(),
+        "pyscf_reference": result["comparison"],
+    }
+
+
+def results_json(result, homo, lumo):
+    return json.dumps(results_summary(result, homo, lumo), indent=2, default=lambda v: None if v is None else float(v))
+
+
+def calculation_archive(result, opt, homo, lumo, python_script, use_gpu):
+    """Every file this calculation produced, as (folder name, zip bytes, file names).
+
+    The optimization is included when the SCF ran on its optimized structure. The zip is built once
+    per set of contents and kept with the result, so reruns of the page do not compress it again.
+    """
+    import hashlib
+    import re
+    import zipfile
+    from datetime import datetime, timezone
+
+    settings = result["settings"]
+    with_opt = opt is not None and opt["final_xyz"] == settings["xyz_content"]
+    signature = hashlib.sha1(repr((python_script, sorted(result["cubes"], key=str), result["forces"] is None,
+                                   result["dipole"] is None, result["comparison"] is None,
+                                   with_opt and (opt["start_xyz"], opt["elapsed"]), use_gpu)).encode()).hexdigest()
+    cached = result.get("archive")
+    if cached and cached[0] == signature:
+        return cached[1:]
+
+    atoms, _ = parse_atoms(settings["xyz_content"])
+    formula = atoms.get_chemical_formula() if atoms is not None else "molecule"
+    method = f"{settings['xc_functional']}{'-D3' if settings.get('dispersion') else ''}"
+    folder = re.sub(r"[^A-Za-z0-9_.+-]+", "-", f"pyfock_{formula}_{method}_{settings['basis_set']}")
+    dft = result["dft"]
+    files = {
+        "input.py": (python_script, "PyFock script that repeats this calculation and every property computed: python input.py"),
+        "output.txt": (strip_ansi(result["log"]), "PyFock's output log"),
+        "structure.xyz": (settings["xyz_content"].strip() + "\n", "the structure the SCF ran on (Å)"),
+        "results.json": (results_json(result, homo, lumo), "settings, energies, orbital energies, forces, dipole and PySCF check"),
+        "density_matrix.csv": (pd.DataFrame(result["dmat"]).to_csv(index=False), "converged density matrix in the AO basis"),
+        "orbital_energies.csv": (orbital_energy_table(dft, homo, lumo).to_csv(index=False), "orbital energies (Ha, eV) and occupations"),
+    }
+    if result["forces"] is not None and atoms is not None:
+        files["forces.csv"] = (forces_table(result["forces"], atoms.get_chemical_symbols()).to_csv(index=False),
+                               "analytical forces on each atom (Ha/Bohr)")
+    for key in result["cubes"]:
+        files[f"cubes/{cube_filename(key)}"] = (result["cubes"][key], "Gaussian cube file")
+    if with_opt:
+        files.update({
+            "optimization/start_structure.xyz": (opt["start_xyz"].strip() + "\n", "structure the optimization started from"),
+            "optimization/optimized_structure.xyz": (opt["final_xyz"], "optimized structure (the same as structure.xyz)"),
+            "optimization/optimized_structure.extxyz": (opt["optimized_extxyz"], "optimized structure with its energy and forces"),
+            "optimization/trajectory.extxyz": (opt["trajectory_extxyz"], "every optimization frame with its energy and forces"),
+            "optimization/optimize.py": (optimization_script(opt, use_gpu), "PyFock + ASE script that repeats the optimization"),
+            "optimization/optimizer_log.txt": (opt["optimizer_log"] or "No optimizer log was produced.\n", "ASE optimizer log"),
+            "optimization/output.txt": (strip_ansi(opt.get("pyfock_log", "")) or "No PyFock output was captured.\n",
+                                        "PyFock output during the optimization"),
+        })
+    cube_count = len(result["cubes"])
+    lines = [
+        f"PyFock calculation: {formula} · {method}/{settings['basis_set']}",
+        f"Total energy {float(result['energy']):.10f} Ha · {'converged' if dft.converged else 'NOT converged'} in "
+        f"{int(dft.niter)} iterations · {float(result['elapsed']):.2f} s on the {device_text(result.get('ran_on_gpu'))}",
+        f"PyFock {__import__('pyfock').__version__} · PyFock GUI · {datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC",
+        "",
+    ]
+    width = max(len(name) for name in files) + 2
+    for name, (_, about) in files.items():
+        if name.startswith("cubes/"):
+            continue
+        lines.append(f"{name.ljust(width)}{about}")
+    if cube_count:
+        lines.append(f"{'cubes/'.ljust(width)}{cube_count} Gaussian cube file{'s' if cube_count > 1 else ''} (orbitals, density)")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as archive:
+        archive.writestr(f"{folder}/README.txt", "\n".join(lines) + "\n")
+        for name, (content, _) in files.items():
+            archive.writestr(f"{folder}/{name}", content)
+    names = ["README.txt", *files]
+    result["archive"] = (signature, folder, buffer.getvalue(), names)
+    return folder, buffer.getvalue(), names
 
 
 def energy_text(value_ha, unit, digits=8):
@@ -312,14 +448,17 @@ settings = dict(
     xyz_content=molecule_xyz, basis_set=st.session_state.ds_basis, auxbasis=st.session_state.ds_aux,
     xc_functional=xc_now, grid_level=int(st.session_state.ds_grid),
     initial_guess=st.session_state.ds_guess, conv_crit=float(st.session_state.ds_conv),
-    max_iterations=int(st.session_state.ds_maxit), ncores=NCORES, use_sao_basis=st.session_state.ds_ao == "SAO",
+    max_iterations=int(st.session_state.ds_maxit), ncores=deployment.cores(), use_sao_basis=st.session_state.ds_ao == "SAO",
     dispersion={"method": xc_now.lower(), "version": d3_damping, "atm": bool(st.session_state.ds_d3_atm)} if d3_on else None,
 )
 gpu_wanted = bool(st.session_state.ds_gpu)
 gpu_here, gpu_reason = gpu_status()
 results_cleared = False
 if st.session_state.get("ds_result") is not None and st.session_state.ds_result["settings"] != settings:
-    st.session_state.pop("ds_result")
+    if {**st.session_state.ds_result["settings"], "ncores": settings["ncores"]} == settings:
+        st.session_state.ds_result["settings"]["ncores"] = settings["ncores"]  # only the core count changed: keep the results
+    else:
+        st.session_state.pop("ds_result")
     results_cleared = True
 if st.session_state.get("ds_error") is not None and st.session_state.ds_error[2] != settings:
     st.session_state.pop("ds_error")
@@ -692,7 +831,8 @@ with work_col:
         )
         method_right.selectbox(
             "Basis set", BASIS_SETS, key="ds_basis", on_change=_store, args=("ds_basis",),
-            help="Gaussian functions that build the orbitals. Larger sets are more accurate and slower. The hosted app allows up to 120 basis functions.",
+            help="Gaussian functions that build the orbitals. Larger sets are more accurate and slower."
+                 + (f" The hosted app allows up to {deployment.HOSTED_LIMITS['basis_functions']} basis functions." if deployment.hosted() else ""),
         )
         st.caption(f"{FUNCTIONAL_INFO[xc_now][2]} **Basis:** {BASIS_INFO[st.session_state.ds_basis]}")
         ao_col, adv_col = st.columns([1, 1], vertical_alignment="bottom")
@@ -711,7 +851,8 @@ with work_col:
                      help="SANO: superposition of atomic natural orbitals. Core: diagonalize the core Hamiltonian.")
             st.number_input("Convergence criterion (Ha)", min_value=1e-8, max_value=1e-3, key="ds_conv", format="%.1e",
                             on_change=_store, args=("ds_conv",), help="SCF stops when the energy changes by less than this between iterations.")
-            st.number_input("Max iterations", min_value=1, max_value=50, key="ds_maxit", on_change=_store, args=("ds_maxit",))
+            st.number_input("Max iterations", min_value=1, max_value=deployment.limit("scf_iterations"), key="ds_maxit",
+                            on_change=_store, args=("ds_maxit",))
             st.markdown("**D3 dispersion**")
             st.radio("Damping", list(D3_DAMPING_LABELS), key="ds_d3_damping", on_change=_store, args=("ds_d3_damping",),
                      format_func=lambda v: D3_DAMPING_LABELS[v] + ("" if v in d3_choices else " (no parameters)"),
@@ -756,11 +897,13 @@ with work_col:
                                   help="ASE optimizers. LBFGS is a good default; FIRE is robust for rough starting structures.")
             opt_cols[1].number_input("Max force (eV/Å)", min_value=0.001, max_value=0.1, step=0.005, format="%.3f", key="ds_fmax",
                                      on_change=_store, args=("ds_fmax",), help="Converged when every atom's force is below this.")
-            opt_cols[2].number_input("Max cycles", min_value=1, max_value=MAX_OPTIMIZATION_CYCLES, key="ds_max_cycles",
+            opt_cols[2].number_input("Max cycles", min_value=1, max_value=deployment.limit("optimization_cycles"), key="ds_max_cycles",
                                      on_change=_store, args=("ds_max_cycles",),
-                                     help=f"The hosted app allows up to {MAX_OPTIMIZATION_CYCLES} cycles; run the GUI locally for more.")
-            st.caption(f"{OPTIMIZER_HELP[st.session_state.ds_optimizer]} The hosted app allows {MAX_OPTIMIZATION_CYCLES} cycles and "
-                       f"120 basis functions; [run the GUI locally]({GUI_GITHUB_URL}) for longer optimizations.")
+                                     help=f"The hosted app allows up to {MAX_OPTIMIZATION_CYCLES} cycles; run the GUI locally for more."
+                                     if deployment.hosted() else "The optimization stops after this many cycles, converged or not.")
+            st.caption(OPTIMIZER_HELP[st.session_state.ds_optimizer]
+                       + (f" The hosted app allows {MAX_OPTIMIZATION_CYCLES} cycles and {deployment.HOSTED_LIMITS['basis_functions']} "
+                          f"basis functions; [run the GUI locally]({GUI_GITHUB_URL}) for longer optimizations." if deployment.hosted() else ""))
         st.pills("Then compute at the optimized structure" if optimizing else "Also compute after the SCF",
                  ["Forces", "Dipole", "HOMO & LUMO", "Density", "PySCF check"],
                  selection_mode="multi", key="ds_also", on_change=_store, args=("ds_also",),
@@ -853,7 +996,9 @@ with work_col:
                 st.success(f"Converged in {cycles} cycles: every force is below {target:.3f} eV/Å.", icon=":material/check_circle:")
             else:
                 st.warning(f"Not converged within {opt['settings']['max_cycles']} cycles (target {target:.3f} eV/Å). "
-                           f"Start a new optimization from this structure, or [run the GUI locally]({GUI_GITHUB_URL}) for more cycles.")
+                           "Start a new optimization from this structure"
+                           + (f", or [run the GUI locally]({GUI_GITHUB_URL}) for more cycles." if deployment.hosted() else
+                              ", or raise *Max cycles* under *3 · Run*."))
             if not trajectory_shown:
                 st.caption(":material/info: The current molecule is not this optimization's result, so the 3D view does not show its path.")
             if opt.get("gpu_requested") and not opt.get("ran_on_gpu"):
@@ -893,13 +1038,7 @@ with work_col:
                              .style.format({"x (Å)": "{:.6f}", "y (Å)": "{:.6f}", "z (Å)": "{:.6f}"}),
                              hide_index=True, use_container_width=True)
                 st.code(opt["final_xyz"], language="text")
-            script = build_reproduction_script(
-                xyz_content=opt["start_xyz"], optimizer_name=o["optimizer"], force_convergence=o["fmax"],
-                functional=o["xc_functional"], basis_set=o["basis_set"], auxiliary_basis=o["auxbasis"].strip() or "def2-universal-jfit",
-                scf_convergence=o["conv_crit"], scf_max_iterations=o["max_iterations"], use_sao_basis=o["use_sao_basis"],
-                grid_level=o["grid_level"], initial_guess=o["initial_guess"], ncores=o["ncores"], max_cycles=o["max_cycles"],
-                dispersion=o["dispersion"], use_gpu=gpu_wanted,
-            )
+            script = optimization_script(opt, gpu_wanted)
             downloads = st.columns(2)
             downloads[0].download_button("Optimized structure (XYZ)", opt["final_xyz"], "optimized_geometry.xyz", "chemical/x-xyz",
                                          icon=":material/download:", use_container_width=True)
@@ -957,7 +1096,7 @@ with work_col:
             st.caption("Blue: occupied · grey: empty · red: selected. Click a level to select it; drag a box to zoom, double-click to zoom out.")
             st.selectbox("Orbital", list(range(count)), key="ds_orbital", on_change=_store, args=("ds_orbital",),
                          format_func=lambda i: f"MO {i}{' · ' + orbital_tag(i, homo, lumo) if homo is not None else ''} · {energies_ev[i]:.3f} eV · occupation {dft.mo_occupations[i]:g}")
-            st.slider("Cube resolution (points per axis)", 30, 50, key="ds_res", on_change=_store, args=("ds_res",),
+            st.slider("Cube resolution (points per axis)", 30, deployment.CUBE_RESOLUTION_MAX[deployment.mode()], key="ds_res", on_change=_store, args=("ds_res",),
                       help="More points give smoother surfaces but take longer and make larger files.")
             buttons = st.columns(3)
             buttons[0].button("Show orbital", icon=":material/blur_on:", use_container_width=True,
@@ -976,17 +1115,11 @@ with work_col:
                     row[0].write(name)
                     row[1].button("", icon=":material/visibility:", key=f"ds_show_{index}_{resolution}", help=f"Show {name} in the 3D view",
                                   on_click=focus_surface, args=(key,))
-                    filename = f"density_{resolution}.cube" if index is None else f"MO_{index}_{resolution}.cube"
+                    filename = cube_filename(key)
                     row[2].download_button("", result["cubes"][key], filename, icon=":material/download:",
                                            key=f"ds_cube_{index}_{resolution}", help=f"Download {filename}")
             with st.expander("All orbital energies"):
-                mo_table = pd.DataFrame({
-                    "Orbital": np.arange(count),
-                    "Label": [orbital_tag(i, homo, lumo) for i in range(count)],
-                    "Energy (Ha)": dft.mo_energies,
-                    "Energy (eV)": energies_ev,
-                    "Occupation": dft.mo_occupations,
-                })
+                mo_table = orbital_energy_table(dft, homo, lumo)
                 st.dataframe(mo_table, hide_index=True, use_container_width=True, height=300)
                 st.download_button("Orbital energies (CSV)", mo_table.to_csv(index=False), "orbital_energies.csv", "text/csv",
                                    icon=":material/download:")
@@ -1027,9 +1160,7 @@ with work_col:
                 st.caption("Forces need a converged SCF.")
         else:
             forces = np.asarray(result["forces"])
-            table = pd.DataFrame(forces, columns=["Fx (Ha/Bohr)", "Fy (Ha/Bohr)", "Fz (Ha/Bohr)"])
-            table.insert(0, "Atom", [f"{symbol}{i + 1}" for i, symbol in enumerate(atoms.get_chemical_symbols())])
-            table["|F| (Ha/Bohr)"] = np.linalg.norm(forces, axis=1)
+            table = forces_table(forces, atoms.get_chemical_symbols())
             st.dataframe(table, hide_index=True, use_container_width=True)
             left, right = st.columns([3, 1], vertical_alignment="bottom")
             left.slider("Arrow scale in the 3D view", 0.2, 2.0, step=0.1, key="ds_arrow_scale", on_change=_store, args=("ds_arrow_scale",))
@@ -1088,11 +1219,17 @@ with work_col:
         else:
             from calculation_workflow import build_input_script
             python_script = build_input_script(result, use_gpu=gpu_wanted)
-            st.markdown("**Input script** — reproduces this calculation, including every property computed so far"
-                        + (", written for the GPU (`use_gpu=True`)." if gpu_wanted else "."))
-            if gpu_wanted and not result.get("ran_on_gpu"):
-                st.caption(f":material/memory: The calculation in this app ran on the CPU ({gpu_reason}); the script runs on a GPU where CuPy finds one.")
-            st.code(python_script, language="python")
+            folder, archive, archived = calculation_archive(result, opt, homo, lumo, python_script, gpu_wanted)
+            extras = [name for name, present in (
+                ("forces", "forces.csv" in archived),
+                (f"{sum(n.startswith('cubes/') for n in archived)} cube files", any(n.startswith("cubes/") for n in archived)),
+                ("the geometry optimization", any(n.startswith("optimization/") for n in archived))) if present]
+            st.download_button("Download everything (ZIP)", archive, f"{folder}.zip", "application/zip", type="primary",
+                               icon=":material/folder_zip:", use_container_width=True,
+                               help="One folder with every file below, a README listing them, and anything else computed so far: "
+                                    "forces, cube files and the geometry optimization that led to this structure.")
+            st.caption("input.py · output.txt · structure.xyz · results.json · density matrix · orbital energies"
+                       + (f" · {' · '.join(extras)}" if extras else "") + " · README.txt")
             files = st.columns(2)
             files[0].download_button("Input script", python_script, "pyfock_calculation.py", "text/x-python", icon=":material/download:", use_container_width=True)
             files[1].download_button("Output log", strip_ansi(result["log"]), "pyfock_output.txt", "text/plain", icon=":material/download:", use_container_width=True)
@@ -1101,27 +1238,14 @@ with work_col:
                                     icon=":material/download:", use_container_width=True)
             more[1].download_button("Structure (XYZ)", result["settings"]["xyz_content"], "molecule.xyz", "chemical/x-xyz",
                                     icon=":material/download:", use_container_width=True)
-            summary = {
-                "settings": result["settings"],
-                "pyfock_version": __import__("pyfock").__version__,
-                "converged": bool(dft.converged), "iterations": int(dft.niter), "wall_time_s": float(result["elapsed"]),
-                "ran_on": device_text(result.get("ran_on_gpu")),
-                "total_energy_Ha": float(result["energy"]),
-                "dispersion_energy_Ha": float(result.get("dispersion_energy", 0.0)),
-                "energy_components_Ha": {
-                    "kinetic": dft.Kinetic_energy, "nuclear_electron": dft.Nuc_energy, "coulomb": dft.J_energy,
-                    "exchange_correlation": dft.XC_energy, "nuclear_repulsion": dft.Nuclear_repulsion_energy,
-                    "exact_exchange": getattr(dft, "Exx_energy", 0.0), "ecp": getattr(dft, "ECP_energy", 0.0),
-                },
-                "homo_index": homo, "lumo_index": lumo,
-                "mo_energies_Ha": np.asarray(dft.mo_energies).tolist(), "mo_occupations": np.asarray(dft.mo_occupations).tolist(),
-                "scf_energies_Ha": np.asarray(dft.scf_energies, dtype=float).tolist(),
-                "forces_Ha_per_Bohr": None if result["forces"] is None else np.asarray(result["forces"]).tolist(),
-                "dipole_Debye": None if result["dipole"] is None else (np.asarray(result["dipole"]) * AU_TO_DEBYE).tolist(),
-                "pyscf_reference": result["comparison"],
-            }
-            st.download_button("All results (JSON)", json.dumps(summary, indent=2, default=lambda v: None if v is None else float(v)),
-                               "pyfock_results.json", "application/json", icon=":material/download:", use_container_width=True)
+            st.download_button("All results (JSON)", results_json(result, homo, lumo), "pyfock_results.json", "application/json",
+                               icon=":material/download:", use_container_width=True)
+            with st.expander("Input script"):
+                st.caption("Reproduces this calculation, including every property computed so far"
+                           + (", written for the GPU (`use_gpu=True`)." if gpu_wanted else "."))
+                if gpu_wanted and not result.get("ran_on_gpu"):
+                    st.caption(f":material/memory: The calculation in this app ran on the CPU ({gpu_reason}); the script runs on a GPU where CuPy finds one.")
+                st.code(python_script, language="python")
             with st.expander("Calculation output"):
                 st.code(strip_ansi(result["log"]))
             with st.expander("Density matrix"):

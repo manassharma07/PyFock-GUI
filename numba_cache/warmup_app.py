@@ -10,6 +10,9 @@ import time
 import traceback
 from pathlib import Path
 
+# Drive the pages as the hosted app runs them (one core, its limits), even on a build machine.
+os.environ.setdefault("PYFOCK_GUI_MODE", "hosted")
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
