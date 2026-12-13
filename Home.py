@@ -718,9 +718,9 @@ with work_col:
                         help="Adds the Axilrod–Teller–Muto three-body dispersion; small for small molecules.")
         switch_left, switch_right = st.columns(2)
         switch_left.toggle(
-            "D3 dispersion", key="ds_d3", on_change=_store, args=("ds_d3",), disabled=not d3_choices or not d3_installed,
+            "D3 dispersion", key="ds_d3", on_change=_store, args=("ds_d3",), disabled=not d3_installed,
             help="Grimme's DFT-D3 correction for London dispersion, added after the SCF (energy and forces). "
-                 "Damping options are under Advanced." if d3_installed else
+                 "Damping options are under Advanced. LDA and TASK have no D3 parameters." if d3_installed else
                  "Needs the dftd3 package (pip install dftd3, or conda install -c conda-forge dftd3-python), which is not installed here.",
         )
         switch_right.toggle(
@@ -728,8 +728,9 @@ with work_col:
             help="Run on an NVIDIA GPU through CuPy. Where there is none (as on the hosted app), calculations still run on the "
                  "CPU, and the downloadable scripts are written for the GPU.",
         )
-        if st.session_state.ds_d3 and not d3_choices:
-            st.caption(f":orange[{xc_now} has no D3 parameters, so no dispersion correction is applied.]")
+        if st.session_state.ds_d3 and not d3_choices and d3_installed:
+            st.caption(f":orange[{xc_now} has no D3 parameters, so no dispersion correction is applied. "
+                       "Pick a functional that has them, such as PBE or B3LYP.]")
         elif not d3_installed:
             st.caption("D3 dispersion needs the `dftd3` package, which is not installed on this machine.")
         if gpu_wanted and not gpu_here:

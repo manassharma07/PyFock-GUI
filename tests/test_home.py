@@ -198,9 +198,14 @@ class HomePageTest(unittest.TestCase):
         with patch("calculation_workflow.run_scf", side_effect=fake_scf) as scf, \
              patch("calculation_workflow.dftd3_available", return_value=True):
             app = AppTest.from_file(PAGE).run(timeout=60)
-            self.assertTrue(next(t for t in app.toggle if t.label == "D3 dispersion").disabled)  # LDA has no D3 parameters
-            next(w for w in app.selectbox if w.label == "Functional").set_value("PBE").run()
+            # LDA has no D3 parameters: the switch still turns on, says why nothing is added, and adds nothing
             next(t for t in app.toggle if t.label == "D3 dispersion").set_value(True).run()
+            self.assertTrue(any("LDA has no D3 parameters" in c.value for c in app.caption))
+            self.button(app, "Run SCF").click().run()
+            self.assertIsNone(scf.call_args[0][0]["dispersion"])
+            # Switching to a functional that has parameters applies D3 without touching the switch again
+            next(w for w in app.selectbox if w.label == "Functional").set_value("PBE").run()
+            self.assertFalse(any("has no D3 parameters" in c.value for c in app.caption))
             self.button(app, "Run SCF").click().run()
             self.assertFalse(app.exception)
             self.assertEqual(scf.call_args[0][0]["dispersion"], {"method": "pbe", "version": "d3bj", "atm": False})
