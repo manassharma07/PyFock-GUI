@@ -159,6 +159,8 @@ def render_local_settings():
         )
     st.sidebar.caption("The hosted app's limits on system size, SCF iterations and optimization cycles are off, so "
                        "large calculations can take long and use a lot of memory.")
+    import local_mode
+    local_mode.sidebar()  # the calculation queue, the editor for text files, and the close-tab warning
     st.sidebar.markdown("---")
 
 

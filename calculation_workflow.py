@@ -35,34 +35,47 @@ def use_gpu_for(settings):
     return bool(settings.get("use_gpu")) and gpu_status()[0]
 
 
-def run_scf(settings):
-    from pyfock import Basis, Mol, DFT
-
-    if int(sum(_atomic_numbers(settings['xyz_content']))) % 2:
-        raise ValueError('This molecule has an odd number of electrons. PyFock in this GUI runs neutral, '
-                         'closed-shell molecules only.')
+def build_system(settings):
+    """PyFock's molecule and orbital basis for the settings' structure and basis set."""
+    from pyfock import Basis, Mol
     with tempfile.TemporaryDirectory() as directory:
         xyz_path = Path(directory) / 'molecule.xyz'
         xyz_path.write_text(settings['xyz_content'])
         mol = Mol(coordfile=str(xyz_path))
         basis = Basis(mol, {'all': Basis.load(mol=mol, basis_name=settings['basis_set'])})
-        deployment.check_size(int(basis.bfs_nao))
-        auxbasis = Basis(mol, {'all': Basis.load(mol=mol, basis_name=settings['auxbasis'])})
-        dispersion = settings.get('dispersion')
-        on_gpu = use_gpu_for(settings)
-        dft = DFT(mol, basis, auxbasis, xc=settings['xc_functional'],
-                  gridsLevel=settings['grid_level'], dmat_guess_method=settings['initial_guess'],
-                  use_gpu=on_gpu, dispersion=dispersion['method'] if dispersion else None)
-        if dispersion:
-            dft.dispersion_version = dispersion['version']
-            dft.dispersion_atm = bool(dispersion['atm'])
-        dft.conv_crit = settings['conv_crit']
-        dft.max_itr = settings['max_iterations']
-        dft.ncores = settings['ncores']
-        dft.save_ao_values = True
-        dft.sao = settings['use_sao_basis']
-        started = time.perf_counter()
-        energy, dmat = dft.scf()
+    return mol, basis
+
+
+def run_scf(settings, start_dmat=None):
+    """Run the SCF. start_dmat: a converged density matrix of the same calculation to start from
+    (for forces on a saved result: the SCF then takes one or two iterations)."""
+    from pyfock import Basis, DFT
+
+    if int(sum(_atomic_numbers(settings['xyz_content']))) % 2:
+        raise ValueError('This molecule has an odd number of electrons. PyFock in this GUI runs neutral, '
+                         'closed-shell molecules only.')
+    mol, basis = build_system(settings)
+    deployment.check_size(int(basis.bfs_nao))
+    auxbasis = Basis(mol, {'all': Basis.load(mol=mol, basis_name=settings['auxbasis'])})
+    dispersion = settings.get('dispersion')
+    on_gpu = use_gpu_for(settings)
+    dft = DFT(mol, basis, auxbasis, xc=settings['xc_functional'],
+              gridsLevel=settings['grid_level'], dmat_guess_method=settings['initial_guess'],
+              use_gpu=on_gpu, dispersion=dispersion['method'] if dispersion else None)
+    if dispersion:
+        dft.dispersion_version = dispersion['version']
+        dft.dispersion_atm = bool(dispersion['atm'])
+    dft.conv_crit = settings['conv_crit']
+    dft.max_itr = settings['max_iterations']
+    dft.ncores = settings['ncores']
+    dft.save_ao_values = True
+    dft.sao = settings['use_sao_basis']
+    if start_dmat is not None:
+        dft.dmat = np.asarray(start_dmat, dtype=float)
+        # Prune the grid with the usual initial guess, so the grid is that of the original SCF.
+        dft.grid_pruning_use_core_guess = True
+    started = time.perf_counter()
+    energy, dmat = dft.scf()
     return dict(settings=dict(settings), dft=dft, mol=mol, basis=basis,
                 energy=energy, dmat=dmat, elapsed=time.perf_counter()-started,
                 actions=[], cubes={}, forces=None, dipole=None, comparison=None, log='',

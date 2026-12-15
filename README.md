@@ -52,6 +52,18 @@ Choose **Optimize geometry** as the task on the Home page to couple PyFock energ
 
 Choose from preconfigured example molecules, paste or upload XYZ coordinates, or import a compound from PubChem by name, CID or SMILES (its 3D conformer, or a rough 3D structure lifted from the 2D drawing when PubChem has no conformer; needs internet access). The GUI can download HOMO, LUMO, density cube files, and a generated Python script that reproduces the PyFock calculation.
 
+### Projects on Your Own Computer
+
+Run locally, the Home page works like a desktop program. Every calculation belongs to a **project**, a folder on disk (by default `PyFock Projects` in your Documents folder), and the page opens the project you used last, or `Scratch` the first time. The **Projects** menu creates a project with the name you choose, opens another one (also any project folder copied from elsewhere), and changes the projects folder.
+
+- **Nothing is lost or overwritten.** Each calculation gets its own numbered run folder (`runs/001_SCF_PBE_def2-SVP`, `runs/002_Opt_…`) with its input script, output log, structure, results, density matrix, orbital energies, forces, cube files and, for an optimization, the whole trajectory. Closing the browser or the GUI keeps everything; reopening the project brings back its molecule, settings, results and the History of all runs.
+- **Asked before repeating a calculation.** Pressing Run for a structure and settings that a run already has shows which run did it (date, energy, PyFock version), with the choices to show that run, add only the properties it lacks, run it again as a new run, or cancel. Results come back by themselves whenever the page has a run's structure and settings; selecting a run under History makes its structure and settings the page's.
+- **A queue in the background.** Calculations run as separate processes, so the page stays responsive, closing the tab does not stop them, and a crash cannot take the GUI down. The sidebar lists running and waiting calculations (stop or cancel them there) and sets how many run at once; the others wait. A finished calculation starts the next one itself, even when no browser is open. The page follows progress live and shows the results when the run ends.
+- **Files open where they belong.** The Data tab lists every file of the run. Structures (`.xyz`, `.extxyz`) and cube files open in the GUI's own 3D viewer; scripts, logs and JSON open in this computer's text editor (TextEdit, Notepad, your Linux editor, or VS Code if you choose it in the sidebar), never executed; CSV tables open in the spreadsheet program; any file can be shown in Finder, File Explorer or the file manager. These buttons appear only to a browser on the same computer and only work inside the projects folder.
+- **A warning before closing the tab.** The browser asks before the tab is closed or reloaded (calculations continue in any case).
+
+`PYFOCK_GUI_PROJECTS_DIR` and `PYFOCK_GUI_DATA_DIR` set the projects folder and the GUI's own data folder (settings, recent projects and the queue; by default in `~/Library/Application Support`, `%APPDATA%` or `~/.local/share`). The FDE page and the teaching pages still run in the page and offer downloads.
+
 ### Key Advantages
 
 PyFock is 100% pure Python, including molecular integral evaluation, with Numba JIT acceleration, density fitting with Cauchy-Schwarz screening, near-quadratic scaling for Coulomb terms, PySCF-level numerical accuracy, and optional GPU support.
@@ -135,7 +147,7 @@ The hosted app skips most of this compilation: `numba_cache/` holds the PyFock k
 
 The hosted app runs on a small shared machine, so it uses one CPU core and limits calculations to 120 basis functions (40 on the Molecular Integrals page), 50 SCF iterations and 10 geometry optimization cycles.
 
-Run locally, the GUI detects that it is not on Streamlit Community Cloud and lifts all of these limits; how far you can go then depends on your memory, CPU/GPU and basis size. A **CPU cores** slider appears in the sidebar (default: the machine's physical cores) and applies to every page and to the downloaded scripts. To force either behavior, set `PYFOCK_GUI_MODE=hosted` (keep the limits, e.g. on a public server of your own) or `PYFOCK_GUI_MODE=local` before `streamlit run Home.py`.
+Run locally, the GUI detects that it is not on Streamlit Community Cloud, keeps every calculation in a project (see *Projects on Your Own Computer*) and lifts all of these limits; how far you can go then depends on your memory, CPU/GPU and basis size. A **CPU cores** slider appears in the sidebar (default: the machine's physical cores) and applies to every page and to the downloaded scripts. To force either behavior, set `PYFOCK_GUI_MODE=hosted` (keep the limits, e.g. on a public server of your own) or `PYFOCK_GUI_MODE=local` before `streamlit run Home.py`.
 
 ### Recommended Settings
 

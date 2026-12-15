@@ -14,6 +14,7 @@ import contextlib
 import io
 import json
 from io import StringIO
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -29,6 +30,8 @@ from dft_options import (
     FUNCTIONAL_INFO, PYSCF_XC_FUNCTIONALS, XC_FUNCTIONALS,
 )
 import deployment
+import local_mode
+import projects
 from geometry_optimization import MAX_OPTIMIZATION_CYCLES, OPTIMIZER_HELP, OPTIMIZERS, build_reproduction_script
 from gui_common import PYFOCK_ICON, page_title, render_sidebar
 
@@ -56,6 +59,9 @@ DEFAULTS = {
     "ds_d3": False, "ds_d3_damping": "d3bj", "ds_d3_atm": False, "ds_gpu": False,
     "ds_pubchem_query": "", "ds_pubchem_kind": "Name or CID",
 }
+# On your own computer, calculations belong to a project on disk and run through a queue of
+# background processes (local_mode.py); the hosted app keeps one session's results in memory.
+LOCAL = not deployment.hosted()
 
 st.markdown(
     """
@@ -116,6 +122,13 @@ def set_custom_structure(xyz_text, notice=None):
         st.session_state.ds_notice = notice
 
 
+if LOCAL:
+    project = local_mode.project()
+    if st.session_state.pop("lm_fresh_open", False):  # just opened: its saved settings and structure
+        local_mode.apply_page_state(project.state())
+    _applied = st.session_state.pop("lm_apply_structure", None)  # an optimization of this session finished
+    if _applied:
+        set_custom_structure(*_applied)
 for _key, _default in DEFAULTS.items():
     _keep(_key, _default)
 if st.session_state.ds_molecule not in EXAMPLE_MOLECULE_CHOICES:
@@ -411,7 +424,10 @@ def note_in_history(result, column, value):
         history[row][column] = value
 
 
-def focus_surface(key):
+def focus_surface(key, run_id=None):
+    if run_id is not None:  # a saved run (local mode)
+        local_mode.set_focus(run_id, key)
+        return
     result = st.session_state.get("ds_result")
     if result is not None:
         result["focus"] = list(key)
@@ -453,6 +469,13 @@ settings = dict(
 )
 gpu_wanted = bool(st.session_state.ds_gpu)
 gpu_here, gpu_reason = gpu_status()
+if LOCAL:
+    # A saved run is shown while the page has the structure and settings it was computed with.
+    opt_choice = {"optimizer": st.session_state.ds_optimizer, "fmax": float(st.session_state.ds_fmax),
+                  "max_cycles": int(st.session_state.ds_max_cycles)}
+    fp_scf = projects.fingerprint(settings) if atoms is not None else None
+    fp_opt = projects.fingerprint(settings, opt_choice) if atoms is not None else None
+    runs = project.runs()
 results_cleared = False
 if st.session_state.get("ds_result") is not None and st.session_state.ds_result["settings"] != settings:
     if {**st.session_state.ds_result["settings"], "ncores": settings["ncores"]} == settings:
@@ -651,7 +674,137 @@ def property_task(task, area):
                 result["log"] += f"\n--- {label} ---\n" + log.getvalue()
 
 
+def local_submit(pending):
+    """Local mode: turn the page's requests into calculations in the project's queue."""
+    global runs
+    main = next((task for task in pending if task["kind"] in ("run", "optimize")), None)
+    tasks = []
+    for task in pending:
+        if task["kind"] in ("run", "optimize"):
+            continue
+        task = {k: v for k, v in task.items() if k != "auto"}
+        if task["kind"] in ("cube", "homo_lumo"):
+            task["resolution"] = int(st.session_state.ds_res)
+        tasks.append(task)
+    if main is not None:
+        if atoms is None:
+            return
+        kind = "optimize" if main["kind"] == "optimize" else "scf"
+        same = [] if main.get("force") else local_mode.duplicates(runs, kind, fp_scf, fp_opt)
+        if same:  # done (or under way) before: remind, and let the user decide
+            st.session_state.ds_duplicate = {"kind": kind, "runs": [r["number"] for r in same], "tasks": tasks,
+                                             "fingerprint": fp_opt if kind == "optimize" else fp_scf}
+            return
+        record = local_mode.start_run(project, kind, settings, tasks, gpu_wanted,
+                                      optimizer=opt_choice if kind == "optimize" else None,
+                                      start_choice=st.session_state.ds_molecule)
+        st.session_state.pop("lm_selected", None)
+        st.session_state.pop("ds_duplicate", None)
+        st.session_state.ds_notice = f"Run {record['number']} {local_mode.queue_text(record['path'], record['job'])}."
+    elif tasks:
+        target, _, _ = local_mode.pick_runs(runs, fp_scf, fp_opt, st.session_state.get("lm_selected"))
+        record = local_mode.saved_record(target)
+        if record is None:
+            st.session_state.ds_notice = "Run the SCF first: properties are computed from a finished run."
+            return
+        surfaces = [(t.get("orbital"), t["resolution"]) for t in tasks if t["kind"] == "cube"]
+        if any(t["kind"] == "homo_lumo" for t in tasks) and record.get("lumo_index") is not None:
+            surfaces.append((record["lumo_index"], int(st.session_state.ds_res)))
+        if surfaces:
+            local_mode.set_focus(target["id"], surfaces[-1])
+        missing = local_mode.missing_tasks(record, tasks)
+        if missing:
+            job_id = local_mode.add_properties(project, target, missing, gpu_wanted, deployment.cores())
+            st.session_state.ds_notice = f"Run {target['number']}: {', '.join(local_mode._task_names(missing))} " \
+                                         f"{local_mode.queue_text(target['path'], job_id)}."
+    runs = project.runs()
+
+
+def show_duplicate_run(number):
+    run = next((r for r in project.runs() if r["number"] == number), None)
+    if run is not None:
+        local_mode.load_run(run)
+    st.session_state.pop("ds_duplicate", None)
+
+
+def add_to_duplicate_run(number, tasks):
+    st.session_state.lm_selected = number
+    st.session_state.ds_pending = [dict(t) for t in tasks]
+    st.session_state.pop("ds_duplicate", None)
+
+
+def run_again(kind, tasks):
+    st.session_state.ds_pending = [{"kind": "optimize" if kind == "optimize" else "run", "force": True}] + [dict(t) for t in tasks]
+    st.session_state.pop("ds_duplicate", None)
+
+
+def render_duplicate(duplicate):
+    """The reminder that this exact calculation was done (or is under way) before, and the choices."""
+    by_number = {r["number"]: r for r in runs}
+    same = [by_number[n] for n in duplicate["runs"] if n in by_number]
+    if not same:
+        st.session_state.pop("ds_duplicate", None)
+        return
+    latest = same[-1]
+    number, state = latest["number"], latest.get("state")
+    what = "geometry optimization" if duplicate["kind"] == "optimize" else "calculation"
+    if state in local_mode.ACTIVE:
+        text = f"This exact {what} is already {'running' if state == 'running' else 'waiting in the queue'} as **Run {number}**."
+    else:
+        info = latest.get("summary") or {}
+        details = [(latest.get("created") or "")[:16].replace("T", " ")]
+        if info.get("energy_Ha") is not None:
+            details.append(f"E = {info['energy_Ha']:.8f} Ha")
+        version = latest.get("pyfock_version")
+        if version:
+            details.append(f"PyFock {version}")
+        text = (f"This exact {what} was already done as **Run {number}** ({' · '.join(d for d in details if d)}). "
+                "Its results are saved in this project.")
+        installed = __import__("pyfock").__version__
+        if version and version != installed:
+            text += f" It was computed with PyFock {version}; this computer has PyFock {installed}."
+    if len(same) > 1:
+        text += f" (Runs {', '.join(str(r['number']) for r in same)} all have these settings.)"
+    st.warning(text, icon=":material/content_copy:")
+    record = local_mode.saved_record(latest) if state == "done" else None
+    missing = local_mode.missing_tasks(record, duplicate["tasks"]) if record is not None and duplicate["tasks"] else []
+    if state == "done":
+        st.button(f"Show run {number}", icon=":material/visibility:", use_container_width=True, type="primary",
+                  on_click=show_duplicate_run, args=(number,), help=f"Make Run {number}'s structure and settings the page's.")
+    if missing:
+        st.button(f"Add {', '.join(local_mode._task_names(missing))} to run {number}", icon=":material/add:",
+                  use_container_width=True, on_click=add_to_duplicate_run, args=(number, missing),
+                  help=f"Compute only what Run {number} does not have yet, in Run {number}.")
+    choices = st.columns(2)
+    choices[0].button("Run again", icon=":material/replay:", use_container_width=True, on_click=run_again,
+                      args=(duplicate["kind"], duplicate["tasks"]),
+                      help="Compute it once more as a new run; the earlier run stays as it is.")
+    choices[1].button("Cancel", icon=":material/close:", use_container_width=True,
+                      on_click=lambda: st.session_state.pop("ds_duplicate", None))
+
+
+def load_selected_run():
+    selection = (st.session_state.get("lm_runs_table") or {}).get("selection") or {}
+    rows = selection.get("rows") or []
+    order = st.session_state.get("lm_runs_order") or []
+    if rows and rows[0] < len(order):
+        run = projects.read_run(order[rows[0]])
+        if run:
+            local_mode.load_run(run)
+
+
+def open_history_spreadsheet(frame):
+    path = project.path / "history.csv"
+    try:
+        projects.write_text(path, frame.to_csv(index=False))
+        local_mode.open_file(path)
+    except Exception as exc:
+        st.session_state.lm_file_message = str(exc)
+
+
 # ---------------------------------------------------------------- page
+if LOCAL and st.session_state.get("ds_pending"):
+    local_submit(st.session_state.pop("ds_pending"))  # before anything is drawn, so the page shows the new run
 title_col, guide_col = st.columns([3, 1], vertical_alignment="bottom")
 with title_col:
     page_title("DFT using PyFock")
@@ -667,7 +820,12 @@ with guide_col:
             "**4 · Explore** — results are in the tabs; forces, the dipole, orbitals and the optimization path appear "
             "in the 3D view, whose buttons switch layers, surfaces, styles and frames.  \n\n"
             "Hover over any ⓘ for an explanation, and open **Learn** for the theory behind each step."
+            + ("\n\n**Projects** — every calculation is saved in the open project, one numbered run folder each, and "
+               "runs in the background (the sidebar shows the queue). Results come back whenever the page has a run's "
+               "structure and settings; **History** lists all runs, **Data** their files." if LOCAL else "")
         )
+if LOCAL:
+    local_mode.project_bar(project, runs)
 
 view_col, work_col = st.columns([1.05, 1], gap="large")
 with view_col:
@@ -675,24 +833,33 @@ with view_col:
     status_area = st.container()
 
 pending = st.session_state.pop("ds_pending", [])
-for position, task in enumerate(pending):
-    if task["kind"] == "optimize":
-        if not optimize_task(status_area):
-            break
-        # The optimized structure is now the molecule: compute the energy and the requested
-        # properties there, in a fresh run that sees the new structure.
-        st.session_state.ds_pending = [{"kind": "run"}] + pending[position + 1:]
-        st.rerun()
-    elif task["kind"] == "run":
-        if not run_scf_task(status_area):
-            break
-    else:
-        property_task(task, status_area)
+if not LOCAL:
+    for position, task in enumerate(pending):
+        if task["kind"] == "optimize":
+            if not optimize_task(status_area):
+                break
+            # The optimized structure is now the molecule: compute the energy and the requested
+            # properties there, in a fresh run that sees the new structure.
+            st.session_state.ds_pending = [{"kind": "run"}] + pending[position + 1:]
+            st.rerun()
+        elif task["kind"] == "run":
+            if not run_scf_task(status_area):
+                break
+        else:
+            property_task(task, status_area)
 
-result = st.session_state.get("ds_result")
+if LOCAL:
+    shown_run, active_runs, failed_run = local_mode.pick_runs(runs, fp_scf, fp_opt, st.session_state.get("lm_selected"))
+    result = local_mode.saved_result(shown_run) if shown_run else None
+    if result is not None and (result["path"] / "optimization" / "optimization.json").is_file():
+        st.session_state.lm_opt_run = str(result["path"])
+    opt = local_mode.saved_optimization(st.session_state.get("lm_opt_run"))
+    st.session_state.ds_opt = opt  # for the Restore / Use optimized structure buttons
+else:
+    result = st.session_state.get("ds_result")
+    opt = st.session_state.get("ds_opt")
 dft = result["dft"] if result else None
 homo, lumo = frontier(dft) if dft is not None else (None, None)
-opt = st.session_state.get("ds_opt")
 trajectory_shown = opt is not None and atoms is not None and opt["final_xyz"] == molecule_xyz
 
 
@@ -762,6 +929,7 @@ with view_col:
         if result is not None:
             verdict = "converged" if dft.converged else "not converged"
             st.caption(
+                (f"**Run {result['run']['number']}** · " if LOCAL else "") +
                 f"**{atoms.get_chemical_formula()}** · {settings['xc_functional']}{'-D3' if settings['dispersion'] else ''}/{settings['basis_set']} · "
                 f"E = {result['energy']:.8f} Ha · {verdict} in {dft.niter} iterations · {result['elapsed']:.2f} s on the "
                 f"{device_text(result.get('ran_on_gpu'))} · {result['basis'].bfs_nao} basis functions"
@@ -778,6 +946,22 @@ with view_col:
         st.caption(f":material/info: {notice}")
     if results_cleared and not st.session_state.get("ds_pending") and not notice:
         st.caption(":material/info: Settings changed, so the previous results were cleared. Press **Run** to update them.")
+    if LOCAL:
+        if local_mode.has_activity(project):
+            st.fragment(local_mode.progress_panel, run_every=local_mode.PROGRESS_REFRESH_S)(project)
+        for problem in (result or {}).get("errors") or []:
+            st.warning(problem["message"], icon=":material/warning:")
+        if failed_run is not None and not active_runs:
+            what = {"failed": "failed", "interrupted": "was interrupted", "cancelled": "was cancelled"}[failed_run["state"]]
+            st.error(f"Run {failed_run['number']} {what}: {failed_run.get('error') or 'no reason was recorded.'}")
+            failed_log = Path(failed_run["path"]) / "output.txt"
+            if not failed_log.exists():
+                failed_log = Path(failed_run["path"]) / "optimization" / "output.txt"
+            with st.expander("Output of the failed calculation"):
+                st.code(strip_ansi(local_mode.read_text(failed_log, limit=60_000)) or "No output was written.")
+        elif result is None and not active_runs and not notice and runs and atoms is not None:
+            st.caption(f":material/info: No run in **{project.name}** has this structure and these settings yet. Press **Run**, "
+                       "or pick an earlier run under **History**.")
     if st.session_state.get("ds_error") is not None:
         message, error_log, _ = st.session_state.ds_error
         st.error(message if message.startswith("Geometry") else f"Calculation failed: {message}")
@@ -908,8 +1092,22 @@ with work_col:
                  ["Forces", "Dipole", "HOMO & LUMO", "Density", "PySCF check"],
                  selection_mode="multi", key="ds_also", on_change=_store, args=("ds_also",),
                  help="Selected properties are computed right after the SCF. You can also add them later from the tabs.")
+        if LOCAL:
+            duplicate = st.session_state.get("ds_duplicate")
+            if duplicate and duplicate["fingerprint"] != (fp_opt if optimizing else fp_scf):
+                st.session_state.pop("ds_duplicate")  # the settings changed since
+                duplicate = None
+            if duplicate:
+                render_duplicate(duplicate)
         st.button("Optimize geometry" if optimizing else "Run SCF", icon=":material/route:" if optimizing else ":material/play_arrow:",
                   type="primary", use_container_width=True, disabled=atoms is None, on_click=queue_run)
+        if LOCAL and not st.session_state.get("ds_duplicate"):
+            done_before = local_mode.duplicates(runs, "optimize" if optimizing else "scf", fp_scf, fp_opt)
+            if done_before:
+                latest = done_before[-1]
+                st.caption(f":material/history: {'This optimization' if optimizing else 'This calculation'} is already "
+                           f"{'saved' if latest['state'] == 'done' else latest['state']} as **Run {latest['number']}**; "
+                           "running it again asks first and never overwrites it.")
 
     # ------------------------------------------------------------ results
     tabs = st.tabs([":material/insights: Summary", ":material/route: Optimization", ":material/stacked_line_chart: Orbitals",
@@ -981,6 +1179,12 @@ with work_col:
             st.caption(f"Completed calculation: {saved['xc_functional']}{'-D3' if saved['dispersion'] else ''} · {saved['basis_set']} · "
                        f"{'SAO' if saved['use_sao_basis'] else 'CAO'} · grid {saved['grid_level']} · {saved['initial_guess'].upper()} guess · "
                        f"ran on the {device_text(result.get('ran_on_gpu'))}")
+            if LOCAL:
+                shown = result["run"]
+                st.caption(f":material/folder: Run {shown['number']} of **{project.name}** · "
+                           f"{(shown.get('created') or '')[:16].replace('T', ' ')}"
+                           + (f" · PyFock {result['pyfock_version']}" if result.get("pyfock_version") else "")
+                           + f" · `{result['path'].name}` (files under **Data**)")
 
     with tabs[1]:  # Optimization
         if opt is None:
@@ -1039,18 +1243,28 @@ with work_col:
                              hide_index=True, use_container_width=True)
                 st.code(opt["final_xyz"], language="text")
             script = optimization_script(opt, gpu_wanted)
-            downloads = st.columns(2)
-            downloads[0].download_button("Optimized structure (XYZ)", opt["final_xyz"], "optimized_geometry.xyz", "chemical/x-xyz",
-                                         icon=":material/download:", use_container_width=True)
-            downloads[1].download_button("Optimized structure (extXYZ)", opt["optimized_extxyz"], "optimized_geometry.extxyz",
-                                         "chemical/x-extxyz", icon=":material/download:", use_container_width=True)
-            downloads = st.columns(2)
-            downloads[0].download_button("Trajectory (extXYZ)", opt["trajectory_extxyz"], "optimization_trajectory.extxyz",
-                                         "chemical/x-extxyz", icon=":material/download:", use_container_width=True,
-                                         help="Every frame with its energy and the three force components of every atom.")
-            downloads[1].download_button("Optimization script", script, "pyfock_geometry_optimization.py", "text/x-python",
-                                         icon=":material/download:", use_container_width=True,
-                                         help="PyFock + ASE script that repeats this optimization" + (" on a GPU." if gpu_wanted else "."))
+            if LOCAL:
+                local_mode.show_file_message()
+                for name, label in (("optimized_structure.xyz", "Optimized structure (XYZ)"),
+                                    ("optimized_structure.extxyz", "Optimized structure with energy and forces (extXYZ)"),
+                                    ("trajectory.extxyz", "Trajectory: every frame with its energy and forces (extXYZ)"),
+                                    ("optimize.py", "PyFock + ASE script that repeats this optimization")):
+                    row = st.columns([4, 1.3, 0.6], vertical_alignment="center")
+                    row[0].markdown(f"{label}  \n`optimization/{name}`")
+                    local_mode.file_buttons(opt["path"] / name, f"opt_{name}", columns=[row[1], row[2]])
+            else:
+                downloads = st.columns(2)
+                downloads[0].download_button("Optimized structure (XYZ)", opt["final_xyz"], "optimized_geometry.xyz", "chemical/x-xyz",
+                                             icon=":material/download:", use_container_width=True)
+                downloads[1].download_button("Optimized structure (extXYZ)", opt["optimized_extxyz"], "optimized_geometry.extxyz",
+                                             "chemical/x-extxyz", icon=":material/download:", use_container_width=True)
+                downloads = st.columns(2)
+                downloads[0].download_button("Trajectory (extXYZ)", opt["trajectory_extxyz"], "optimization_trajectory.extxyz",
+                                             "chemical/x-extxyz", icon=":material/download:", use_container_width=True,
+                                             help="Every frame with its energy and the three force components of every atom.")
+                downloads[1].download_button("Optimization script", script, "pyfock_geometry_optimization.py", "text/x-python",
+                                             icon=":material/download:", use_container_width=True,
+                                             help="PyFock + ASE script that repeats this optimization" + (" on a GPU." if gpu_wanted else "."))
             with st.expander("Optimization script"):
                 st.code(script, language="python")
             with st.expander("ASE optimizer log"):
@@ -1114,15 +1328,25 @@ with work_col:
                     row = st.columns([5, 1, 1], vertical_alignment="center")
                     row[0].write(name)
                     row[1].button("", icon=":material/visibility:", key=f"ds_show_{index}_{resolution}", help=f"Show {name} in the 3D view",
-                                  on_click=focus_surface, args=(key,))
+                                  on_click=focus_surface, args=(key, result["run"]["id"]) if LOCAL else (key,))
                     filename = cube_filename(key)
-                    row[2].download_button("", result["cubes"][key], filename, icon=":material/download:",
-                                           key=f"ds_cube_{index}_{resolution}", help=f"Download {filename}")
+                    if not LOCAL:
+                        row[2].download_button("", result["cubes"][key], filename, icon=":material/download:",
+                                               key=f"ds_cube_{index}_{resolution}", help=f"Download {filename}")
+                    elif local_mode.client_is_local():
+                        row[2].button("", icon=":material/folder_open:", key=f"ds_cube_{index}_{resolution}",
+                                      help=f"Show cubes/{filename} in {local_mode.file_manager_name()}",
+                                      on_click=local_mode._file_action, args=(local_mode.reveal, str(result["cubes"].path(key))))
+                if LOCAL:
+                    local_mode.show_file_message()
             with st.expander("All orbital energies"):
                 mo_table = orbital_energy_table(dft, homo, lumo)
                 st.dataframe(mo_table, hide_index=True, use_container_width=True, height=300)
-                st.download_button("Orbital energies (CSV)", mo_table.to_csv(index=False), "orbital_energies.csv", "text/csv",
-                                   icon=":material/download:")
+                if LOCAL:
+                    local_mode.file_buttons(result["path"] / "orbital_energies.csv", "orbital_csv")
+                else:
+                    st.download_button("Orbital energies (CSV)", mo_table.to_csv(index=False), "orbital_energies.csv", "text/csv",
+                                       icon=":material/download:")
 
     with tabs[3]:  # Convergence
         if result is None:
@@ -1164,7 +1388,11 @@ with work_col:
             st.dataframe(table, hide_index=True, use_container_width=True)
             left, right = st.columns([3, 1], vertical_alignment="bottom")
             left.slider("Arrow scale in the 3D view", 0.2, 2.0, step=0.1, key="ds_arrow_scale", on_change=_store, args=("ds_arrow_scale",))
-            right.download_button("CSV", table.to_csv(index=False), "forces.csv", "text/csv", icon=":material/download:", use_container_width=True)
+            if LOCAL:
+                with right:
+                    local_mode.file_buttons(result["path"] / "forces.csv", "forces_csv", columns=[st.container()])
+            else:
+                right.download_button("CSV", table.to_csv(index=False), "forces.csv", "text/csv", icon=":material/download:", use_container_width=True)
             if np.linalg.norm(forces, axis=1).max() > 1e-10:
                 st.caption("Each arrow starts at its atom and points along its force. All arrows share one display scale, so their relative lengths reflect force magnitudes. F1, F2, … follow the atom order above. Adjusting the scale does not recalculate forces.")
             else:
@@ -1216,6 +1444,24 @@ with work_col:
     with tabs[7]:  # Data
         if result is None:
             st.info(need_run)
+        elif LOCAL:
+            folder = result["path"]
+            st.markdown(f"**Run {result['run']['number']}** · every file of this calculation is in its run folder:")
+            st.code(str(folder), language=None)
+            if local_mode.client_is_local():
+                st.button(f"Show run folder in {local_mode.file_manager_name()}", icon=":material/folder_open:",
+                          key="lm_reveal_run", on_click=local_mode._file_action, args=(local_mode.reveal, str(folder)))
+                st.caption("Structures and cube files open in the GUI's 3D viewer; scripts, logs and results open in this "
+                           "computer's text editor, tables in its spreadsheet program.")
+            else:
+                st.caption("This browser is not on the computer that runs the GUI, so files open only in the GUI's own viewer.")
+            local_mode.show_file_message()
+            local_mode.file_list(folder, f"run{result['run']['number']}")
+            with st.expander("Input script"):
+                st.caption("Reproduces this calculation, including every property computed so far.")
+                st.code(local_mode.read_text(folder / "input.py"), language="python")
+            with st.expander("Calculation output"):
+                st.code(strip_ansi(local_mode.read_text(folder / "output.txt", limit=local_mode.MAX_PREVIEW_CHARS)))
         else:
             from calculation_workflow import build_input_script
             python_script = build_input_script(result, use_gpu=gpu_wanted)
@@ -1253,7 +1499,27 @@ with work_col:
 
     with tabs[8]:  # History
         history = st.session_state.get("ds_history", [])
-        if not history:
+        if LOCAL:
+            frame = local_mode.runs_table(runs, HARTREE_IN["kcal/mol"])
+            if frame.empty:
+                st.info(f"Every calculation in **{project.name}** is saved as a numbered run and listed here, also after "
+                        "the GUI is closed and opened again.")
+            else:
+                st.session_state.lm_runs_order = [r["path"] for r in runs]
+                st.dataframe(frame, hide_index=True, use_container_width=True, key="lm_runs_table", on_select=load_selected_run,
+                             selection_mode="single-row",
+                             column_config={"Energy (Ha)": st.column_config.NumberColumn(format="%.8f")})
+                st.caption("Select a run to show it: its structure and settings become the page's. Compare energies only "
+                           "between runs on the same molecule; different basis sets and functionals give different absolute energies.")
+                if local_mode.client_is_local():
+                    row = st.columns(2)
+                    row[0].button("Open as a spreadsheet", icon=":material/table:", key="lm_history_csv", use_container_width=True,
+                                  on_click=open_history_spreadsheet, args=(frame,),
+                                  help="Writes history.csv into the project folder and opens it.")
+                    row[1].button(f"Show project in {local_mode.file_manager_name()}", icon=":material/folder_open:",
+                                  key="lm_reveal_project_history", use_container_width=True, on_click=local_mode._file_action, args=(local_mode.reveal, str(project.path)))
+                local_mode.show_file_message()
+        elif not history:
             st.info("Each run you do in this session is listed here, so you can compare functionals, basis sets and settings.")
         else:
             frame = pd.DataFrame(history)
@@ -1309,3 +1575,5 @@ with work_col:
 
 st.divider()
 st.caption(f"PyFock GUI · DFT using PyFock · PyFock {__import__('pyfock').__version__}")
+if LOCAL:
+    local_mode.save_page_state(project)  # reopening the project brings back this structure and these settings

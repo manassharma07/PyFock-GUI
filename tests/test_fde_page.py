@@ -1,5 +1,6 @@
 """The FDE and subsystem DFT page with PyFock replaced by fakes."""
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
@@ -8,7 +9,7 @@ from streamlit.testing.v1 import AppTest
 from dft_options import EMBEDDING_EXAMPLES
 from embedding_workflow import build_embedding_script, detect_fragments, parse
 
-PAGE = "pages/1_FDE_and_Subsystem_DFT.py"
+PAGE = str(Path(__file__).resolve().parents[1] / "pages" / "1_FDE_and_Subsystem_DFT.py")  # AppTest resolves relative paths against tests/
 
 
 def fake_embedding(settings):

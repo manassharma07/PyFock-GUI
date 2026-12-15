@@ -1,6 +1,7 @@
 """The Home page ("DFT using PyFock") with PyFock replaced by fakes, so the tests run in seconds."""
 import json
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -12,7 +13,7 @@ from dft_options import EXAMPLE_MOLECULES
 from geometry_optimization import build_reproduction_script
 from test_mol_viewer import synthetic_cube
 
-PAGE = "Home.py"
+PAGE = str(Path(__file__).resolve().parents[1] / "Home.py")  # AppTest resolves relative paths against tests/
 
 
 def fake_scf(settings):
