@@ -20,7 +20,10 @@ from ase.data.colors import jmol_colors
 import deployment
 import mol_viewer
 from calculation_workflow import gpu_status, use_gpu_for
-from dft_options import BASIS_INFO, BASIS_SETS, EMBEDDING_EXAMPLES, EMBEDDING_FUNCTIONALS, FUNCTIONAL_INFO, KINETIC_FUNCTIONALS
+from dft_options import (
+    BASIS_INFO, BASIS_SETS, DEFAULT_AUXBASIS_SETS, EMBEDDING_EXAMPLES, EMBEDDING_FUNCTIONALS, FUNCTIONAL_INFO, KINETIC_FUNCTIONALS,
+    default_auxbasis,
+)
 from embedding_workflow import FDE_ENERGY_TERMS, SDFT_ENERGY_TERMS, build_embedding_script, detect_fragments, parse
 from gui_common import PYFOCK_ICON, page_title, render_sidebar
 
@@ -33,8 +36,8 @@ PALETTE = ["#4c78a8", "#f58518", "#54a24b", "#e45756", "#72b7b2", "#eeca3b", "#b
 EXAMPLE_CHOICES = list(EMBEDDING_EXAMPLES) + ["Custom"]
 DEFAULTS = {
     "em_system": "Water trimer", "em_xyz_custom": "", "em_method": "FDE", "em_active": [0], "em_fat": 0, "em_xc_env": "Same",
-    "em_xc": "PBE", "em_basis": "sto-3g", "em_kedf": "LC94", "em_aux": "def2-universal-jfit", "em_grid": 3, "em_conv": 1e-6,
-    "em_maxit": 50, "em_expansion": "monomolecular", "em_harris": False, "em_ao": "CAO", "em_compare": True,
+    "em_xc": "PBE", "em_basis": "sto-3g", "em_kedf": "LC94", "em_aux": "def2-universal-jfit", "em_df": True, "em_grid": 3, "em_conv": 1e-6,
+    "em_maxit": 50, "em_expansion": "monomolecular", "em_harris": False, "em_ao": "SAO", "em_compare": True,
     "em_gpu": False, "em_colour": True,
 }
 
@@ -74,6 +77,13 @@ def _keep(key, default):
 
 def _store(key):
     st.session_state["_keep_" + key] = st.session_state[key]
+
+
+def functional_changed():
+    """The auxiliary basis follows the functional (exact exchange needs the larger set) unless it is one the user typed."""
+    _store("em_xc")
+    if st.session_state.get("_keep_em_aux", DEFAULTS["em_aux"]).strip().lower() in DEFAULT_AUXBASIS_SETS:
+        st.session_state["_keep_em_aux"] = st.session_state["em_aux"] = default_auxbasis(st.session_state.em_xc)
 
 
 for _key, _default in DEFAULTS.items():
@@ -138,6 +148,7 @@ settings = dict(
     xyz_content=xyz_text, method=method, active_atoms=active_atoms, subsystems=fragments,
     xc=xc, xc_env=None if st.session_state.em_xc_env == "Same" or method != "FDE" else st.session_state.em_xc_env,
     kedf=st.session_state.em_kedf, basis_set=st.session_state.em_basis, auxbasis=st.session_state.em_aux,
+    density_fitting=bool(st.session_state.em_df),
     grid_level=int(st.session_state.em_grid), conv_crit=float(st.session_state.em_conv), max_iterations=int(st.session_state.em_maxit),
     fat_cycles=int(st.session_state.em_fat) if method == "FDE" else 0, basis_expansion=st.session_state.em_expansion,
     harris_step=bool(st.session_state.em_harris), use_sao_basis=st.session_state.em_ao == "SAO", ncores=deployment.cores(),
@@ -279,7 +290,7 @@ with work_col:
 
         st.markdown("##### 3 · Method")
         left, right = st.columns(2)
-        left.selectbox("Functional", EMBEDDING_FUNCTIONALS, key="em_xc", on_change=_store, args=("em_xc",),
+        left.selectbox("Functional", EMBEDDING_FUNCTIONALS, key="em_xc", on_change=functional_changed,
                        format_func=lambda k: k if FUNCTIONAL_INFO[k][0] == k else f"{k} · {FUNCTIONAL_INFO[k][0]}",
                        help="Exchange–correlation functional of the subsystems. The non-additive XC term uses its LDA/GGA part.")
         right.selectbox("Basis set", BASIS_SETS, key="em_basis", on_change=_store, args=("em_basis",),
@@ -293,15 +304,19 @@ with work_col:
         switch_col.toggle("GPU", key="em_gpu", on_change=_store, args=("em_gpu",),
                           help="Run on an NVIDIA GPU through CuPy. Where there is none, the calculation runs on the CPU and the script is written for the GPU.")
         with adv_col.popover("Advanced", icon=":material/tune:", use_container_width=True):
-            st.text_input("Auxiliary basis", key="em_aux", on_change=_store, args=("em_aux",),
-                          help="Density fitting of the total density for the Coulomb term.")
+            st.toggle("Density fitting (RI)", key="em_df", on_change=_store, args=("em_df",),
+                      help="On: the Coulomb term, and the exact exchange of hybrid subsystems, are fitted in an auxiliary basis; much "
+                           "faster, with a very small error. Off: exact four-center integrals, also in the Kohn–Sham comparison.")
+            st.text_input("Auxiliary basis", key="em_aux", on_change=_store, args=("em_aux",), disabled=not st.session_state.em_df,
+                          help="Density fitting of the total density for the Coulomb term. Not used when density fitting is off.")
             st.slider("Integration grid level", 0, 5, key="em_grid", on_change=_store, args=("em_grid",))
             st.number_input("Convergence criterion (Ha)", min_value=1e-8, max_value=1e-3, key="em_conv", format="%.1e", on_change=_store, args=("em_conv",))
             st.number_input("Max iterations (per SCF / cycles)", min_value=5, max_value=deployment.limit("embedding_iterations"), key="em_maxit", on_change=_store, args=("em_maxit",))
             st.radio("Basis expansion", ["monomolecular", "supermolecular"], key="em_expansion", on_change=_store, args=("em_expansion",),
                      horizontal=True, help="Monomolecular: each subsystem uses the basis functions of its own atoms (cheap, the usual choice). "
                                            "Supermolecular: every subsystem uses all basis functions (more accurate, costlier than Kohn–Sham).")
-            st.radio("Atomic orbitals", ["CAO", "SAO"], key="em_ao", on_change=_store, args=("em_ao",), horizontal=True)
+            st.radio("Atomic orbitals", ["SAO", "CAO"], key="em_ao", on_change=_store, args=("em_ao",), horizontal=True,
+                     help="SAO: spherical (pure) functions — 5 d and 7 f components. CAO: Cartesian — 6 d and 10 f components.")
             st.checkbox("Harris step", key="em_harris", on_change=_store, args=("em_harris",),
                         help="Evaluate the Kohn–Sham energy of the whole system once on the sum of the subsystem densities: "
                              "much closer to full Kohn–Sham than the embedding energy itself.")
@@ -349,7 +364,8 @@ with work_col:
             e = result["energies"]
             st.caption(f"Non-additive kinetic energy {e.get('kinetic_nonadditive', 0.0) * 1000:+.3f} mHa · non-additive XC "
                        f"{e.get('xc_nonadditive', 0.0) * 1000:+.3f} mHa · {s['xc']} with {s['kedf']} · {s['basis_set']} "
-                       f"({result['basis_functions']} basis functions) · {s['basis_expansion']} expansion")
+                       f"({result['basis_functions']} basis functions) · {'SAO' if s['use_sao_basis'] else 'CAO'} · "
+                       f"{'density fitting' if s.get('density_fitting', True) else 'no density fitting'} · {s['basis_expansion']} expansion")
             if s["method"] == "FDE":
                 st.caption(f"Active subsystem: atoms {', '.join(str(i + 1) for i in s['active_atoms'])} · "
                            f"{result.get('electrons_active', 0):.4f} electrons · freeze-and-thaw cycles: {s['fat_cycles']}")

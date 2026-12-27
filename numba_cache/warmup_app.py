@@ -19,11 +19,13 @@ os.chdir(ROOT)
 
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
+from calculation_workflow import functional_needs  # noqa: E402
+from dft_options import EMBEDDING_FUNCTIONALS, XC_FUNCTIONALS  # noqa: E402
+
 TIMEOUT = 3 * 3600
 FAILURES = []
 
-XC_ALL = ["LDA", "HF", "PBE", "PBESOL", "RPBE", "PW91", "BP86", "BLYP", "B3LYP", "PBE0",
-          "R2SCAN", "TPSS", "M06L", "TASK"]
+XC_ALL = [xc for xc in XC_FUNCTIONALS if functional_needs(xc) is None]  # what the hosted app offers
 BASIS_ALL = ["sto-3g", "sto-6g", "3-21G", "4-31G", "6-31G", "6-31+G", "6-31++G", "cc-pvDZ",
              "def2-SVP", "def2-TZVP"]
 
@@ -66,12 +68,13 @@ def case(name, fn):
 
 
 # --------------------------------------------------------------------------- Home (DFT using PyFock)
-def home_setup(at, molecule, basis, xc, ao="SAO", guess="sano", grid=3, d3=False):
+def home_setup(at, molecule, basis, xc, ao="SAO", guess="sano", grid=3, d3=False, fitted=True):
     widget(at, "selectbox", "Molecule").set_value(molecule)
     widget(at, "selectbox", "Basis set").set_value(basis)
     widget(at, "selectbox", "Functional").set_value(xc)
     widget(at, "radio", "Atomic orbitals").set_value(ao)
     widget(at, "radio", "Initial guess").set_value(guess)
+    widget(at, "toggle", "Density fitting (RI)").set_value(fitted)
     at.run()
     if xc != "HF":
         widget(at, "slider", "Integration grid level").set_value(grid)
@@ -81,9 +84,9 @@ def home_setup(at, molecule, basis, xc, ao="SAO", guess="sano", grid=3, d3=False
     at.run()
 
 
-def home(molecule, basis, xc, ao="SAO", guess="sano", grid=3, forces=True, dipole=True, cubes=True, d3=False):
+def home(molecule, basis, xc, ao="SAO", guess="sano", grid=3, forces=True, dipole=True, cubes=True, d3=False, fitted=True):
     at = page("Home.py")
-    home_setup(at, molecule, basis, xc, ao, guess, grid, d3)
+    home_setup(at, molecule, basis, xc, ao, guess, grid, d3, fitted)
     also = (["Forces"] if forces else []) + (["Dipole"] if dipole else []) \
         + (["HOMO & LUMO", "Density"] if cubes else [])
     widget(at, "button_group", "Also compute after the SCF").set_value(also)
@@ -113,8 +116,8 @@ def geomopt(molecule, basis, xc, ao="SAO", guess="sano", cycles=2, optimizer="LB
 
 
 # --------------------------------------------------------------------------- FDE and subsystem DFT
-def embedding(system, method, basis="sto-3g", xc="PBE", kedf="LC94", fat=0, harris=False, ao="CAO",
-              expansion="monomolecular", xc_env="Same", compare=True):
+def embedding(system, method, basis="sto-3g", xc="PBE", kedf="LC94", fat=0, harris=False, ao="SAO",
+              expansion="monomolecular", xc_env="Same", compare=True, fitted=True):
     at = page("pages/1_FDE_and_Subsystem_DFT.py")
     widget(at, "selectbox", "System").set_value(system)
     widget(at, "radio", "Method").set_value(method)
@@ -123,6 +126,7 @@ def embedding(system, method, basis="sto-3g", xc="PBE", kedf="LC94", fat=0, harr
     widget(at, "selectbox", "Basis set").set_value(basis)
     widget(at, "selectbox", "Kinetic-energy functional").set_value(kedf)
     widget(at, "radio", "Atomic orbitals").set_value(ao)
+    widget(at, "toggle", "Density fitting (RI)").set_value(fitted)
     widget(at, "radio", "Basis expansion").set_value(expansion)
     widget(at, "checkbox", "Harris step").set_value(harris)
     widget(at, "checkbox", "Also run Kohn–Sham DFT of the whole system for comparison").set_value(compare)
@@ -193,6 +197,14 @@ def main():
             case(f"home Water def2-SVP {xc} SAO", lambda xc=xc: home("Water", "def2-SVP", xc))
         for xc in ["LDA", "PBE", "R2SCAN", "TPSS", "B3LYP", "HF"]:
             case(f"home Water def2-SVP {xc} CAO", lambda xc=xc: home("Water", "def2-SVP", xc, ao="CAO"))
+        for xc in ["PBE", "R2SCAN", "HF", "B3LYP", "CAM-B3LYP", "wB97M-V"]:  # four-center integrals
+            for basis in ["sto-3g", "def2-SVP", "def2-TZVP"]:
+                case(f"home Water {basis} {xc} no density fitting",
+                     lambda xc=xc, b=basis: home("Water", b, xc, cubes=False, fitted=False))
+        for molecule in ["AgCl", "Cd dimer"]:
+            for xc in ["PBE", "B3LYP", "CAM-B3LYP"]:
+                case(f"home {molecule} def2-SVP {xc} no density fitting",
+                     lambda m=molecule, xc=xc: home(m, "def2-SVP", xc, cubes=False, fitted=False))
         for xc in ["LDA", "PBE", "HF", "B3LYP"]:
             case(f"home Water def2-SVP {xc} core guess",
                  lambda xc=xc: home("Water", "def2-SVP", xc, guess="core", cubes=False))
@@ -204,7 +216,7 @@ def main():
                  lambda g=grid: home("Water", "def2-SVP", "R2SCAN", grid=g, dipole=False, cubes=False))
         for molecule in ["AgCl", "Cd dimer"]:
             for basis in ["sto-3g", "def2-SVP", "def2-TZVP"]:
-                for xc in ["LDA", "PBE", "R2SCAN", "B3LYP", "HF"]:
+                for xc in ["LDA", "PBE", "R2SCAN", "B3LYP", "HF", "CAM-B3LYP", "wB97M-V"]:
                     for ao in ["SAO", "CAO"]:
                         case(f"home {molecule} {basis} {xc} {ao}",
                              lambda m=molecule, b=basis, xc=xc, ao=ao: home(m, b, xc, ao=ao))
@@ -228,7 +240,11 @@ def main():
     if run("xc"):
         functionals = ["LDA exchange + PW correlation", "LDA exchange + VWN correlation",
                        "PBE exchange + correlation", "PBESOL exchange + correlation",
-                       "BLYP exchange + correlation", "BP86 exchange + correlation"]
+                       "BLYP exchange + correlation", "BP86 exchange + correlation",
+                       "RPBE exchange + correlation", "PW91 exchange + correlation",
+                       "R2SCAN exchange + correlation", "SCAN exchange + correlation", "TPSS exchange + correlation",
+                       "M06L exchange + correlation", "TASK exchange + correlation", "B3LYP, semilocal part",
+                       "CAM-B3LYP, semilocal part", "wB97X-V, semilocal part", "wB97M-V, semilocal part"]
         for functional in functionals:
             case(f"xc Water sto-3g {functional}", lambda f=functional: xc_grid("Water", "sto-3g", f))
         for basis in ["sto-6g", "3-21G", "6-31G", "def2-SVP"]:
@@ -240,8 +256,11 @@ def main():
 
     if run("fde"):
         for method in ["FDE", "sDFT"]:
-            for xc in ["LDA", "PBE", "BLYP", "BP86", "PW91", "RPBE", "PBESOL", "TPSS", "R2SCAN", "B3LYP", "PBE0"]:
+            for xc in EMBEDDING_FUNCTIONALS:
                 case(f"{method} Water trimer sto-3g {xc}", lambda m=method, xc=xc: embedding("Water trimer", m, xc=xc))
+            for xc in ["PBE", "PBE0"]:
+                case(f"{method} Water trimer def2-SVP {xc} no density fitting",
+                     lambda m=method, xc=xc: embedding("Water trimer", m, basis="def2-SVP", xc=xc, fitted=False))
             for kedf in ["TF", "TFVW", "GE2", "APBEK", "REVAPBEK", "TW02", "LLP", "THAKKAR", "LKT", "PG1", "VW"]:
                 case(f"{method} Water dimer sto-3g PBE {kedf}", lambda m=method, k=kedf: embedding("Water dimer", m, kedf=k, compare=False))
             for basis in ["6-31G", "def2-SVP"]:

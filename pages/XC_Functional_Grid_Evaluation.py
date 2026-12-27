@@ -10,6 +10,7 @@ import streamlit as st
 from ase.io import read as ase_read
 from opt_einsum import contract
 import deployment
+from dft_options import XC_FUNCTIONALS, has_exact_exchange, has_nonlocal_correlation
 from gui_common import render_sidebar
 import mol_viewer
 
@@ -75,12 +76,26 @@ FUNCTIONALS = {
     "PBESOL exchange + correlation": [116, 133],
     "BLYP exchange + correlation": [106, 131],
     "BP86 exchange + correlation": [106, 132],
-    # "TPSS exchange + correlation": [202, 231],
-    # "M06-L exchange + correlation": [203, 233],
-    # "r2SCAN exchange + correlation": [497, 498],
 }
 
-FAMILY_LABELS = {1: "LDA", 2: "GGA", 3: "Hybrid", 4: "mGGA"}
+
+def _add_native_functionals():
+    """Every other functional PyFock implements itself. Of hybrids and of functionals with VV10 the grid
+    gives the semilocal part only; the rVV10 variants PyFock defines itself have no LibXC counterpart."""
+    known = {tuple(ids) for ids in FUNCTIONALS.values()}
+    for name, value in XC_FUNCTIONALS.items():
+        if name in ("HF", "Skala-1.1") or isinstance(value, list):
+            continue
+        ids = [int(func_id) for func_id in XC.resolve_functional(value)]
+        if tuple(ids) in known or max(ids) >= 900000:
+            continue
+        semilocal = has_exact_exchange(name) or has_nonlocal_correlation(name)
+        FUNCTIONALS[f"{name}, semilocal part" if semilocal else f"{name} exchange + correlation"] = ids
+
+
+_add_native_functionals()
+
+FAMILY_LABELS = {1: "LDA", 2: "GGA", 4: "mGGA"}
 
 
 st.set_page_config(
@@ -118,7 +133,7 @@ def _write_xyz_tempfile(xyz_text):
 def _families_for_ids(func_ids):
     families = []
     for func_id in func_ids:
-        families.append(XC.get_family(func_id))
+        families.append(XC.get_semilocal_family(func_id))
     return families
 
 
@@ -147,7 +162,7 @@ def _accumulate_result(total, result):
 def _compute_pyfock_xc(func_ids, rho, sigma=None, tau=None):
     total = {}
     for func_id in func_ids:
-        family = XC.get_family(func_id)
+        family = XC.get_semilocal_family(func_id)
         kwargs = {"use_gpu": False}
         if family in (2, 4):
             kwargs["sigma"] = sigma
@@ -164,7 +179,7 @@ def _compute_libxc_xc(func_ids, rho, sigma=None, tau=None):
 
     total = {}
     for func_id in func_ids:
-        family = XC.get_family(func_id)
+        family = XC.get_semilocal_family(func_id)
         inp = {"rho": rho}
         if family in (2, 4):
             inp["sigma"] = sigma
@@ -250,7 +265,7 @@ try:
     dmat = dft.guessCoreH()
 
     func_ids = [{func_ids_text}]
-    families = [XC.get_family(func_id) for func_id in func_ids]
+    families = [XC.get_semilocal_family(func_id) for func_id in func_ids]
     needs_sigma = any(family in (2, 4) for family in families)
     needs_tau = any(family == 4 for family in families)
 

@@ -21,24 +21,27 @@ Try PyFock GUI instantly without local installation:
 
 ### Computational Capabilities
 
-Run Kohn-Sham DFT and HF calculations with density fitting, DIIS convergence, selectable CAO/SAO basis representation, native PyFock grids (levels 0–5), selectable SANO or core initial guesses, optional DFT-D3 dispersion (BJ or zero damping, optional three-body term), and optional PySCF energy comparison. For HF, PySCF comparison uses RIHF rather than a DFT calculation.
+Run Kohn-Sham DFT and HF calculations with density fitting (RI, on by default; switch it off under *Advanced* to use exact four-center integrals), DIIS convergence, selectable CAO/SAO basis representation, native PyFock grids (levels 0–5), selectable SANO or core initial guesses, optional DFT-D3 dispersion (BJ or zero damping, optional three-body term), and optional PySCF energy comparison. For HF, PySCF comparison uses RIHF (or RHF without density fitting) rather than a DFT calculation.
 
 A **GPU** switch writes the downloadable scripts for an NVIDIA GPU (`use_gpu=True`). Calculations inside the app use the GPU only where CuPy finds one; otherwise (as on the hosted app) they run on the CPU and the results say so.
 
-The **FDE and subsystem DFT** page splits a molecular cluster into fragments: frozen-density embedding solves an active fragment in the frozen density of the rest (with optional freeze-and-thaw cycles, a different environment functional and a downloadable embedding potential), and subsystem DFT relaxes all fragments together. Both offer the kinetic-energy functionals PyFock implements, the Harris step, and a Kohn–Sham calculation of the whole system for comparison.
+The **FDE and subsystem DFT** page splits a molecular cluster into fragments: frozen-density embedding solves an active fragment in the frozen density of the rest (with optional freeze-and-thaw cycles, a different environment functional and a downloadable embedding potential), and subsystem DFT relaxes all fragments together. Both offer the kinetic-energy functionals PyFock implements, the Harris step, and a Kohn–Sham calculation of the whole system for comparison. They use spherical atomic orbitals (SAO) by default, and offer the LDA, GGA, meta-GGA and global hybrid functionals PyFock implements itself.
 
 ### XC Functionals
 
-The GUI exposes the native PyFock functional list:
+The Home page offers these functionals; the names are searchable in the dropdown:
 
 - HF
-- LDA
-- PBE, PBESOL, RPBE, PW91
-- BP86, BLYP
-- B3LYP, PBE0 (global hybrids)
-- R2SCAN, TPSS, M06L, TASK
+- LDA: LDA (Slater + VWN), SPW, SPWMOD, SPZ, SPZMOD
+- GGA: PBE, PBESOL, RPBE, PW91, BP86, BLYP
+- meta-GGA: R2SCAN, SCAN, TPSS, M06L, TASK; R2SCAN01, REVTPSS, M11L, MN12L *
+- Global hybrids: B3LYP, B3LYP5, PBE0, TPSSh, TPSS0, SCAN0, R2SCANh, R2SCAN0, R2SCAN50
+- Range-separated hybrids: CAM-B3LYP, LC-BLYP, wB97, wB97X, wB97X-D, wB97X-D3; LC-wPBE, CAM-QTP01, HSE06 *
+- With VV10 nonlocal correlation: VV10, SCAN-VV10, B97M-V, wB97X-V, wB97M-V
+- With rVV10 nonlocal correlation: rVV10, SCAN-rVV10, R2SCAN-rVV10, B97M-rV, wB97X-rV, wB97M-rV
+- Machine-learned: Skala-1.1 (needs PyTorch and, to download the model on first use, `huggingface_hub`)
 
-LibXC is not required for the GUI functional list above.
+Functionals marked * are evaluated by LibXC and need `pylibxc` (`conda install -c conda-forge pylibxc`); all others are PyFock's own. Functionals whose library is missing are left out of the dropdown. wB97X-D and wB97X-D3 are computed without their empirical dispersion term; for wB97X-D3, switching on D3 dispersion adds it. The **XC grid evaluation** page compares PyFock's own functionals (for hybrids, their semilocal part) with LibXC point by point.
 
 ### Visualization
 
@@ -86,7 +89,7 @@ cd PyFock-GUI
 Install dependencies:
 
 ```bash
-pip install pyfock streamlit pyscf ase pandas plotly
+pip install "pyfock>=0.2.8" streamlit pyscf ase pandas plotly
 
 # Optional: GPU support, choose the package matching your CUDA version
 pip install cupy-cuda12x
@@ -111,7 +114,7 @@ Select an example molecule or paste custom XYZ coordinates. Choose the basis set
 3. Request forces, a dipole moment with a 3D direction plot, MO/density cubes, or a PySCF comparison. Results stay in the current Streamlit session, so these actions and display changes do not rerun the original SCF.
 4. Download the updated script, which includes only successfully requested follow-up calculations, using the original SCF settings. A new successful SCF replaces the saved results and clears previous properties and cubes.
 
-Forces and geometry optimizations use PyFock's analytical gradients, which cover every functional offered (LDA, GGA, meta-GGA, HF and global hybrids) and need a converged SCF. The GUI never falls back to finite-difference forces. Changing any initial DFT setting clears the previous SCF results, input script, output log, and derived properties; run SCF again to obtain results for the new settings. Display-only changes retain saved results. Reloading or closing the session loses the saved calculation.
+Forces and geometry optimizations use PyFock's analytical gradients, which cover every functional offered, with or without density fitting, and need a converged SCF. For SCAN and the functionals built on it, the forces include the response of the integration grid, without which they are wrong. The GUI never falls back to finite-difference forces. Changing any initial DFT setting clears the previous SCF results, input script, output log, and derived properties; run SCF again to obtain results for the new settings. Display-only changes retain saved results. Reloading or closing the session loses the saved calculation.
 
 The Home page, **DFT using PyFock**, is built around one interactive 3D view: setup sits beside the view, and results are in tabs (Summary, Optimization, Orbitals, Convergence, Forces, Dipole, Benchmark, Data, History, Learn). Properties can be computed in the same run as the SCF, energies shown in several units, orbitals picked on a clickable level diagram, runs compared in a session history, and everything a calculation produced (input script, output log, structures, results JSON, density matrix, orbital energies, forces, cube files and the optimization that led to the structure) downloaded as one ZIP from the Data tab; the Learn tab explains the theory behind each step. The page works on desktops, tablets and phones.
 
@@ -141,7 +144,7 @@ print(f"Total Energy: {energy:.8f} Ha")
 
 PyFock uses Numba JIT compilation. The first calculation in a fresh Python session can be slower while kernels compile; subsequent calculations are usually much faster.
 
-The hosted app skips most of this compilation: `numba_cache/` holds the PyFock kernels the GUI uses, precompiled for Linux x86_64 with the Python, PyFock and Numba versions pinned in `environment.yml`, and `numba_kernel_cache.py` installs them at startup (the sidebar says whether they loaded). Locally, or with other versions, the app compiles on first use as usual. After changing those pins, rebuild the cache on an x86_64 Linux machine with `bash numba_cache/build_cache.sh` and commit `numba_cache/`.
+The hosted app skips most of this compilation: `numba_cache/` holds the PyFock kernels the GUI uses, precompiled for Linux x86_64 with the Python, PyFock and Numba versions pinned in `environment.yml`, and `numba_kernel_cache.py` installs them at startup (the sidebar says whether they loaded). They are used only with exactly those versions. Locally, or with other versions, the app compiles on first use as usual. After changing those pins, rebuild the cache on an x86_64 Linux machine with `bash numba_cache/build_cache.sh` and commit `numba_cache/`.
 
 ### System Limits
 
@@ -190,7 +193,8 @@ PyFock supports CUDA acceleration through CuPy and Numba. Current project materi
 ### Supported Methods
 
 - RHF/RIHF through the HF functional option
-- Kohn-Sham DFT with density fitting
+- Kohn-Sham DFT with density fitting, or with exact four-center integrals
+- Global and range-separated hybrids, and VV10/rVV10 nonlocal correlation
 - DIIS-accelerated SCF
 - CAO and SAO basis representations
 - Optional PySCF energy comparison
@@ -199,7 +203,7 @@ PyFock supports CUDA acceleration through CuPy and Numba. Current project materi
 
 `sto-3g`, `sto-6g`, `3-21G`, `4-31G`, `6-31G`, `6-31+G`, `6-31++G`, `cc-pvDZ`, `def2-SVP`, `def2-TZVP`
 
-The default auxiliary basis in the GUI is `def2-universal-jfit`.
+The auxiliary basis follows the functional, as in PyFock: `def2-universal-jkfit` for HF and hybrids, whose exact exchange is fitted too, and `def2-universal-jfit` otherwise. An auxiliary basis you type yourself is kept.
 
 ## Technology Stack
 

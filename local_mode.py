@@ -372,7 +372,7 @@ def saved_result(run):
         scf_energies=record["scf_energies_Ha"], Kinetic_energy=components.get("kinetic"), Nuc_energy=components.get("nuclear_electron"),
         J_energy=components.get("coulomb"), XC_energy=components.get("exchange_correlation"),
         Nuclear_repulsion_energy=components.get("nuclear_repulsion"), Exx_energy=components.get("exact_exchange", 0.0),
-        ECP_energy=components.get("ecp", 0.0),
+        ECP_energy=components.get("ecp", 0.0), NLC_energy=components.get("nonlocal_correlation", 0.0),
     )
     folder = Path(run["path"])
     cubes, order = CubeFiles(), []
@@ -685,7 +685,7 @@ def load_run(run):
         "ds_molecule": "Custom", "ds_xyz_custom": settings["xyz_content"], "ds_xc": settings["xc_functional"],
         "ds_basis": settings["basis_set"], "ds_ao": "SAO" if settings["use_sao_basis"] else "CAO", "ds_aux": settings["auxbasis"],
         "ds_grid": int(settings["grid_level"]), "ds_guess": settings["initial_guess"], "ds_conv": float(settings["conv_crit"]),
-        "ds_maxit": int(settings["max_iterations"]), "ds_d3": bool(dispersion),
+        "ds_maxit": int(settings["max_iterations"]), "ds_d3": bool(dispersion), "ds_df": bool(settings.get("density_fitting", True)),
     }
     if dispersion:
         values.update(ds_d3_damping=dispersion["version"], ds_d3_atm=bool(dispersion["atm"]))
@@ -711,6 +711,7 @@ def runs_table(runs, ha_to_kcal):
             "D3": "–" if not dispersion else ("BJ" if dispersion.get("version") == "d3bj" else "zero"),
             "Basis": s.get("basis_set"), "AO": "SAO" if s.get("use_sao_basis") else "CAO",
             "Grid": "–" if s.get("xc_functional") == "HF" else s.get("grid_level"),
+            "RI": "on" if s.get("density_fitting", True) else "off",
             "Energy (Ha)": info.get("energy_Ha"), "Gap (eV)": info.get("gap_eV"),
             "Iterations / cycles": info.get("cycles", info.get("iterations")), "Converged": info.get("converged"),
             "Time (s)": None if info.get("wall_time_s") is None else round(float(info["wall_time_s"]) + float(info.get("optimization_s", 0.0)), 2),
@@ -719,7 +720,7 @@ def runs_table(runs, ha_to_kcal):
         })
     frame = pd.DataFrame(rows)
     if not frame.empty and frame["Energy (Ha)"].notna().any():
-        frame.insert(10, "ΔE vs lowest (kcal/mol)", (frame["Energy (Ha)"] - frame["Energy (Ha)"].min()) * ha_to_kcal)
+        frame.insert(frame.columns.get_loc("Energy (Ha)") + 1, "ΔE vs lowest (kcal/mol)", (frame["Energy (Ha)"] - frame["Energy (Ha)"].min()) * ha_to_kcal)
     return frame
 
 

@@ -9,6 +9,7 @@ import warnings
 import numpy as np
 
 import deployment
+from dft_options import GRID_RESPONSE_FUNCTIONALS, XC_FUNCTIONALS
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.io import write as ase_write
 from ase.optimize import (
@@ -91,13 +92,14 @@ def atoms_to_xyz(atoms):
 
 def calculator_options(settings, directory):
     """PyFockCalculator keyword arguments for the GUI's settings dict."""
+    fitted = bool(settings.get("density_fitting", True))
     options = {
-        "functional": settings["xc_functional"],
+        "functional": XC_FUNCTIONALS.get(settings["xc_functional"], settings["xc_functional"]),
         "basis": settings["basis_set"],
-        "auxbasis": settings["auxbasis"].strip() or None,
+        "auxbasis": (settings["auxbasis"].strip() or None) if fitted else None,
         "charge": 0,
         "ncores": int(settings["ncores"]),
-        "DF": settings["xc_functional"] != "HF",
+        "DF": fitted,
         "save_ao_values": True,
         "sao": bool(settings["use_sao_basis"]),
         "conv_crit": float(settings["conv_crit"]),
@@ -113,6 +115,8 @@ def calculator_options(settings, directory):
         options["dispersion"] = True
         options["dispersion_kwargs"] = {"xc": dispersion["method"], "damping": dispersion["version"],
                                         "atm": bool(dispersion["atm"])}
+    if settings["xc_functional"] in GRID_RESPONSE_FUNCTIONALS:
+        options["grid_response"] = True
     if settings.get("use_gpu"):
         options["use_gpu"] = True
     return options
@@ -130,8 +134,8 @@ def run_optimization(settings, on_step=None):
 
     if settings["optimizer"] not in OPTIMIZERS:
         raise ValueError("Unsupported optimizer: %s" % settings["optimizer"])
-    if not settings["auxbasis"].strip() and settings["xc_functional"] != "HF":
-        raise ValueError("Please provide an auxiliary basis for a density-fitted DFT calculation.")
+    if settings.get("density_fitting", True) and not settings["auxbasis"].strip():
+        raise ValueError("Please provide an auxiliary basis, or switch density fitting off.")
     start = read(StringIO(settings["xyz_content"].strip() + "\n"), format="xyz")
     if int(np.sum(start.numbers)) % 2:
         raise ValueError("This molecule has an odd number of electrons. PyFock in this GUI runs neutral, "
@@ -210,20 +214,28 @@ def build_reproduction_script(
     max_cycles=MAX_OPTIMIZATION_CYCLES,
     dispersion=None,
     use_gpu=False,
+    density_fitting=True,
 ):
     """Build a standalone PyFock + ASE script matching the page settings."""
     if optimizer_name not in OPTIMIZERS:
         raise ValueError("Unsupported optimizer: %s" % optimizer_name)
 
     xyz_text = xyz_content.strip().replace('\\', '\\\\').replace('"', '\\"')
-    use_density_fitting = functional != "HF"
+    xc = XC_FUNCTIONALS.get(functional, functional)
     extra_options = ""
+    if density_fitting:
+        auxbasis_note, auxbasis_line = "auxiliary density-fitting basis", f"    auxbasis={auxiliary_basis!r},\n"
+    else:
+        auxbasis_note, auxbasis_line = "exact four-center integrals (DF=False)", ""
+    functional_comment = "" if isinstance(xc, str) else f"  # {functional}, evaluated with pylibxc"
     if dispersion:
         extra_options += (
             "    # DFT-D3 dispersion correction (needs: pip install dftd3)\n"
             f"    dispersion=True,\n    dispersion_kwargs={{'xc': {dispersion['method']!r}, "
             f"'damping': {dispersion['version']!r}, 'atm': {bool(dispersion['atm'])!r}}},\n"
         )
+    if functional in GRID_RESPONSE_FUNCTIONALS:
+        extra_options += "    # SCAN needs forces that include the response of the integration grid\n    grid_response=True,\n"
     if use_gpu:
         extra_options += (
             "    # Run every SCF and gradient on an NVIDIA GPU (needs CuPy, e.g. pip install cupy-cuda12x)\n"
@@ -257,15 +269,14 @@ with open("molecule.xyz", "w", encoding="utf-8") as handle:
 # Create the ASE molecule from the XYZ coordinates.
 atoms = read("molecule.xyz")
 
-# Attach PyFock with the orbital basis, auxiliary density-fitting basis,
+# Attach PyFock with the orbital basis, {auxbasis_note},
 # functional, native grid level, and initial guess used for each SCF calculation.
 atoms.calc = PyFockCalculator(
-    functional={functional!r},
+    functional={xc!r},{functional_comment}
     basis={basis_set!r},
-    auxbasis={auxiliary_basis!r},
-    charge=0,
+{auxbasis_line}    charge=0,
     ncores=ncores,
-    DF={use_density_fitting!r},
+    DF={bool(density_fitting)!r},
     save_ao_values=True,
     sao={bool(use_sao_basis)!r},
     conv_crit={float(scf_convergence)!r},

@@ -211,6 +211,67 @@ class HomePageTest(unittest.TestCase):
             self.button(app, "Use optimized structure").click().run()
             self.assertEqual(app.session_state.ds_xyz_custom, opt["final_xyz"])
 
+    def test_functionals_density_fitting_and_the_auxiliary_basis(self):
+        with patch("calculation_workflow.run_scf", side_effect=fake_scf) as scf, \
+             patch("calculation_workflow.compare_energy", return_value={"energy": -76.35, "converged": True}) as pyscf:
+            app = AppTest.from_file(PAGE).run(timeout=60)
+            options = app.selectbox(key="ds_xc").options
+            for label in ("CAM-B3LYP · RS hybrid", "wB97M-V · RS hybrid + VV10", "SCAN · meta-GGA", "TPSSh · Hybrid"):
+                self.assertIn(label, options)
+            self.assertTrue(app.toggle(key="ds_df").value)
+
+            app.selectbox(key="ds_xc").set_value("wB97M-rV").run()  # exact exchange is fitted too
+            self.assertEqual(app.session_state.ds_aux, "def2-universal-jkfit")
+            self.pills(app).set_value(["PySCF check"]).run()
+            self.assertTrue(any("PySCF does not have wB97M-rV" in c.value for c in app.caption))
+            self.button(app, "Run SCF").click().run()
+            self.assertFalse(app.exception, app.exception)
+            self.assertEqual(pyscf.call_count, 0)
+            self.assertTrue(any("nothing to compare with" in i.value for i in app.info))
+
+            app.selectbox(key="ds_xc").set_value("PBE").run()
+            self.assertEqual(app.session_state.ds_aux, "def2-universal-jfit")
+            app.text_input(key="ds_aux").set_value("def2-SVP").run()  # typed by the user: stays
+            app.selectbox(key="ds_xc").set_value("PBE0").run()
+            self.assertEqual(app.session_state.ds_aux, "def2-SVP")
+
+            app.toggle(key="ds_df").set_value(False).run()
+            self.assertFalse(app.exception, app.exception)
+            self.assertTrue(app.text_input(key="ds_aux").disabled)
+            self.button(app, "Run SCF").click().run()
+            self.assertFalse(app.exception, app.exception)
+            self.assertFalse(scf.call_args[0][0]["density_fitting"])
+            self.assertEqual(pyscf.call_count, 1)  # still ticked, and PySCF has PBE0
+            self.assertEqual([row["RI"] for row in app.session_state.ds_history], ["on", "off"])
+            self.assertTrue(any("no density fitting" in c.value and "Completed calculation" in c.value for c in app.caption))
+            self.assertIn("dft.isDF = False", build_input_script(app.session_state.ds_result))
+
+    def test_nonlocal_correlation_is_one_of_the_energy_terms(self):
+        def with_nonlocal(settings):
+            result = fake_scf(settings)
+            result["dft"].NLC_energy = 0.0427
+            return result
+        with patch("calculation_workflow.run_scf", side_effect=with_nonlocal):
+            app = AppTest.from_file(PAGE).run(timeout=60)
+            app.selectbox(key="ds_xc").set_value("B97M-V").run()
+            self.button(app, "Run SCF").click().run()
+            self.assertFalse(app.exception, app.exception)
+            self.assertTrue(any("Component" in d.value and "Nonlocal correlation" in list(d.value["Component"]) for d in app.dataframe))
+
+    def test_functional_whose_library_is_missing_here(self):
+        needs = lambda name: "pylibxc" if name in ("HSE06", "M11L") else None  # noqa: E731
+        with patch("calculation_workflow.functional_needs", side_effect=needs):
+            app = AppTest.from_file(PAGE).run(timeout=60)
+            self.assertFalse(any(o.startswith(("HSE06", "M11L")) for o in app.selectbox(key="ds_xc").options))
+            app.session_state["_keep_ds_xc"] = "HSE06"  # a saved run made where pylibxc is installed
+            app.run()
+            self.assertFalse(app.exception, app.exception)
+            self.assertEqual(app.selectbox(key="ds_xc").value, "HSE06")
+            self.assertTrue(any("HSE06 needs pylibxc" in c.value for c in app.caption))
+            app.session_state["_keep_ds_xc"] = "no such functional"
+            app.run()
+            self.assertEqual(app.selectbox(key="ds_xc").value, "LDA")
+
     def test_gpu_switch_changes_scripts_but_tells_the_run_used_the_cpu(self):
         with patch("calculation_workflow.run_scf", side_effect=fake_scf) as scf, \
              patch("calculation_workflow.gpu_status", return_value=(False, "CuPy is not installed")):

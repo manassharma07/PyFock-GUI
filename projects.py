@@ -417,6 +417,8 @@ def fingerprint(settings, optimizer=None):
     chosen["max_iterations"] = int(chosen["max_iterations"])
     if chosen["xc_functional"] == "HF":
         chosen["grid_level"] = None  # HF has no grid
+    if not settings.get("density_fitting", True):  # added only then, so runs saved before the choice still match
+        chosen.update(density_fitting=False, auxbasis="")
     data = {"structure": structure_key(settings["xyz_content"]), "settings": chosen}
     if optimizer:
         data["optimizer"] = {"optimizer": optimizer["optimizer"], "fmax": float(optimizer["fmax"]),

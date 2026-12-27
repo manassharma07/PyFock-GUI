@@ -184,42 +184,114 @@ Cd    0.000000    0.000000    2.980000""",
 
 }
 
+# The functionals offered, by family, and what PyFock's DFT(xc=...) receives for each: a name, or a list of
+# LibXC IDs for those PyFock evaluates through pylibxc. Saved projects store the names on the left.
 XC_FUNCTIONALS = {
     "LDA": "LDA",
+    "SPW": "SPW",
+    "SPWMOD": "SPWMOD",
+    "SPZ": "SPZ",
+    "SPZMOD": "SPZMOD",
     "HF": "HF",
+    # GGA
     "PBE": "PBE",
     "PBESOL": "PBESOL",
     "RPBE": "RPBE",
     "PW91": "PW91",
     "BP86": "BP86",
     "BLYP": "BLYP",
-    "B3LYP": "B3LYP",
-    "PBE0": "PBE0",
+    # meta-GGA
     "R2SCAN": "R2SCAN",
+    "SCAN": "SCAN",
     "TPSS": "TPSS",
     "M06L": "M06L",
     "TASK": "TASK",
+    "R2SCAN01": [645, 642],
+    "REVTPSS": [212, 241],
+    "M11L": [226, 75],
+    "MN12L": [227, 74],
+    # Global hybrids
+    "B3LYP": "B3LYP",
+    "B3LYP5": "B3LYP5",
+    "PBE0": "PBE0",
+    "TPSSh": "TPSSh",
+    "TPSS0": "TPSS0",
+    "SCAN0": "SCAN0",
+    "R2SCANh": "R2SCANh",
+    "R2SCAN0": "R2SCAN0",
+    "R2SCAN50": "R2SCAN50",
+    # Range-separated hybrids
+    "CAM-B3LYP": "CAM-B3LYP",
+    "LC-BLYP": "LC-BLYP",
+    "wB97": "wB97",
+    "wB97X": "wB97X",
+    "wB97X-D": "wB97X-D",
+    "wB97X-D3": "wB97X-D3",
+    "LC-wPBE": [478],
+    "CAM-QTP01": [482],
+    "HSE06": [428],
+    # With VV10 or rVV10 nonlocal correlation
+    "VV10": "VV10",
+    "rVV10": "rVV10",
+    "SCAN-VV10": "SCAN-VV10",
+    "SCAN-rVV10": "SCAN-rVV10",
+    "R2SCAN-rVV10": "R2SCAN-rVV10",
+    "B97M-V": "B97M-V",
+    "B97M-rV": "B97M-rV",
+    "wB97X-V": "wB97X-V",
+    "wB97X-rV": "wB97X-rV",
+    "wB97M-V": "wB97M-V",
+    "wB97M-rV": "wB97M-rV",
+    # Machine-learned
+    "Skala-1.1": "skala-1.1",
 }
 
+# The same functionals in PySCF (LibXC IDs), for the PySCF check. PySCF has no rVV10 and no Skala.
 PYSCF_XC_FUNCTIONALS = {
     "LDA": "1,7",
     "SVWN5": "1,7",
     "SPZ": "1,9",
     "SPZMOD": "1,10",
     "SPW": "1,12",
-    "SPWMOD": "1,12",
+    "SPWMOD": "1,13",
     "PBE": "101,130",
     "PBESOL": "116,133",
     "RPBE": "117,130",
     "PW91": "109,134",
     "BP86": "106,132",
     "BLYP": "106,131",
-    "B3LYP": "B3LYP",
-    "PBE0": "PBE0",
     "R2SCAN": "497,498",
+    "SCAN": "263,267",
     "TPSS": "202,231",
     "M06L": "203,233",
     "TASK": "707,7",
+    "R2SCAN01": "645,642",
+    "REVTPSS": "212,241",
+    "M11L": "226,75",
+    "MN12L": "227,74",
+    "B3LYP": "B3LYP",
+    "B3LYP5": "475",
+    "PBE0": "PBE0",
+    "TPSSh": "457",
+    "TPSS0": "396",
+    "SCAN0": "264,267",
+    "R2SCANh": "659",
+    "R2SCAN0": "660",
+    "R2SCAN50": "661",
+    "CAM-B3LYP": "433",
+    "LC-BLYP": "400",
+    "wB97": "463",
+    "wB97X": "464",
+    "wB97X-D": "471",
+    "wB97X-D3": "399",
+    "LC-wPBE": "478",
+    "CAM-QTP01": "482",
+    "HSE06": "428",
+    "VV10": "255",
+    "SCAN-VV10": "263,584",
+    "B97M-V": "254",
+    "wB97X-V": "466",
+    "wB97M-V": "531",
 }
 
 BASIS_SETS = ["sto-3g", "sto-6g", "3-21G", "4-31G", "6-31G", "6-31+G", "6-31++G", "cc-pvDZ", "def2-SVP", "def2-TZVP"]
@@ -230,6 +302,10 @@ EXAMPLE_MOLECULE_CHOICES = ['Water', 'Acetone', 'Tetrahydrofuran', 'Pyrrole', 'D
 # Teaching notes for the Home page: (family, rung on Jacob's ladder, one-line description).
 FUNCTIONAL_INFO = {
     "LDA": ("LDA", 1, "Local density approximation: Slater exchange with VWN correlation, from the uniform electron gas."),
+    "SPW": ("LDA", 1, "Slater exchange with Perdew–Wang 1992 correlation."),
+    "SPWMOD": ("LDA", 1, "SPW with more digits in the correlation parameters, the form PBE is built on."),
+    "SPZ": ("LDA", 1, "Slater exchange with Perdew–Zunger 1981 correlation."),
+    "SPZMOD": ("LDA", 1, "SPZ with parameters adjusted so that its two density regimes join smoothly."),
     "HF": ("Hartree–Fock", 0, "Exact (non-local) exchange and no correlation: the mean-field reference that DFT improves on."),
     "PBE": ("GGA", 2, "Perdew–Burke–Ernzerhof: a non-empirical GGA and a common default for molecules and solids."),
     "PBESOL": ("GGA", 2, "PBE revised for solids and surfaces (better lattice constants than PBE)."),
@@ -237,13 +313,70 @@ FUNCTIONAL_INFO = {
     "PW91": ("GGA", 2, "Perdew–Wang 1991, the GGA that preceded PBE."),
     "BP86": ("GGA", 2, "Becke 88 exchange with Perdew 86 correlation; popular for transition-metal chemistry."),
     "BLYP": ("GGA", 2, "Becke 88 exchange with Lee–Yang–Parr correlation."),
-    "B3LYP": ("Hybrid", 4, "Three-parameter hybrid with 20% exact exchange; a classic for organic molecules."),
-    "PBE0": ("Hybrid", 4, "PBE with 25% exact exchange: a non-empirical hybrid."),
     "R2SCAN": ("meta-GGA", 3, "Regularized-restored SCAN: a non-empirical meta-GGA that satisfies many exact constraints and converges smoothly."),
+    "SCAN": ("meta-GGA", 3, "Strongly constrained and appropriately normed meta-GGA; r²SCAN is its smoother successor, so SCAN needs finer grids."),
     "TPSS": ("meta-GGA", 3, "Tao–Perdew–Staroverov–Scuseria non-empirical meta-GGA."),
     "M06L": ("meta-GGA", 3, "Minnesota local meta-GGA by Zhao and Truhlar, fitted to main-group and transition-metal data."),
     "TASK": ("meta-GGA", 3, "Meta-GGA exchange by Aschebrock and Kümmel, designed to improve band gaps; here with LDA correlation."),
+    "R2SCAN01": ("meta-GGA", 3, "r²SCAN with a stronger regularization (η = 0.01), for difficult convergence."),
+    "REVTPSS": ("meta-GGA", 3, "Revised TPSS: better lattice constants than TPSS."),
+    "M11L": ("meta-GGA", 3, "Minnesota 2011 local functional, with different exchange at short and long range."),
+    "MN12L": ("meta-GGA", 3, "Minnesota 2012 local functional, with exchange and correlation fitted together."),
+    "B3LYP": ("Hybrid", 4, "Three-parameter hybrid with 20% exact exchange; a classic for organic molecules."),
+    "B3LYP5": ("Hybrid", 4, "B3LYP with VWN5 instead of VWN-RPA local correlation, the form some other codes call B3LYP."),
+    "PBE0": ("Hybrid", 4, "PBE with 25% exact exchange: a non-empirical hybrid."),
+    "TPSSh": ("Hybrid", 4, "TPSS with 10% exact exchange; often used for transition-metal complexes."),
+    "TPSS0": ("Hybrid", 4, "TPSS with 25% exact exchange."),
+    "SCAN0": ("Hybrid", 4, "SCAN with 25% exact exchange."),
+    "R2SCANh": ("Hybrid", 4, "r²SCAN with 10% exact exchange."),
+    "R2SCAN0": ("Hybrid", 4, "r²SCAN with 25% exact exchange."),
+    "R2SCAN50": ("Hybrid", 4, "r²SCAN with 50% exact exchange."),
+    "CAM-B3LYP": ("RS hybrid", 4, "B3LYP with 19% exact exchange at short and 65% at long range; popular for charge-transfer and excited states."),
+    "LC-BLYP": ("RS hybrid", 4, "BLYP with full exact exchange at long range and none at short range."),
+    "wB97": ("RS hybrid", 4, "Head-Gordon's ωB97: fitted B97 form with full exact exchange at long range and none at short range."),
+    "wB97X": ("RS hybrid", 4, "ωB97 with 16% exact exchange at short range as well, rising to 100% at long range."),
+    "wB97X-D": ("RS hybrid", 4, "ωB97X refitted (22% to 100% exact exchange) together with its own dispersion correction, which is not included here."),
+    "wB97X-D3": ("RS hybrid", 4, "ωB97X refitted (20% to 100% exact exchange) together with D3(0): switch on D3 dispersion to get the full functional."),
+    "LC-wPBE": ("RS hybrid", 4, "Long-range corrected PBE (LC-ωPBE): full exact exchange at long range and none at short range."),
+    "CAM-QTP01": ("RS hybrid", 4, "CAM-B3LYP form with 23% to 100% exact exchange, tuned so that orbital energies match ionization energies."),
+    "HSE06": ("RS hybrid", 4, "Screened hybrid: PBE with 25% exact exchange at short range only; a standard for band gaps of solids."),
+    "VV10": ("GGA + VV10", 2, "rPW86 exchange and PBE correlation with VV10 nonlocal correlation, which describes London dispersion."),
+    "rVV10": ("GGA + rVV10", 2, "VV10 with the revised kernel (rVV10)."),
+    "SCAN-VV10": ("meta-GGA + VV10", 3, "SCAN with VV10 nonlocal correlation for dispersion."),
+    "SCAN-rVV10": ("meta-GGA + rVV10", 3, "SCAN with rVV10 nonlocal correlation for dispersion."),
+    "R2SCAN-rVV10": ("meta-GGA + rVV10", 3, "r²SCAN with rVV10 nonlocal correlation for dispersion."),
+    "B97M-V": ("meta-GGA + VV10", 3, "Combinatorially optimized B97 meta-GGA with VV10: among the most accurate functionals without exact exchange."),
+    "B97M-rV": ("meta-GGA + rVV10", 3, "B97M-V with the rVV10 kernel."),
+    "wB97X-V": ("RS hybrid + VV10", 4, "ωB97X form (17% to 100% exact exchange) refitted with VV10 nonlocal correlation."),
+    "wB97X-rV": ("RS hybrid + rVV10", 4, "ωB97X-V with the rVV10 kernel."),
+    "wB97M-V": ("RS hybrid + VV10", 4, "Meta-GGA range-separated hybrid (15% to 100% exact exchange) with VV10: one of the most accurate hybrids for molecules."),
+    "wB97M-rV": ("RS hybrid + rVV10", 4, "ωB97M-V with the rVV10 kernel."),
+    "Skala-1.1": ("Machine-learned", 3, "Microsoft's neural-network functional: meta-GGA ingredients combined nonlocally. The first run downloads its "
+                                        "model (11 MB) from Hugging Face."),
 }
+
+
+def has_exact_exchange(functional):
+    """Hartree–Fock and every hybrid."""
+    return FUNCTIONAL_INFO[functional][1] in (0, 4)
+
+
+def has_nonlocal_correlation(functional):
+    """Functionals with VV10 or rVV10, which already describe dispersion (so D3 would count it twice)."""
+    return "VV10" in FUNCTIONAL_INFO[functional][0]
+
+
+# Forces also differentiate the integration grid, which moves with the atoms, for these: SCAN varies so sharply
+# near the nuclei that leaving it out makes the forces on heavy atoms wrong by about 0.05 Ha/Bohr (water, grid 3).
+GRID_RESPONSE_FUNCTIONALS = ("SCAN", "SCAN0", "SCAN-VV10", "SCAN-rVV10")
+
+# PyFock's own defaults: exact exchange is density-fitted too and needs the larger set (made for J and K).
+DEFAULT_AUXBASIS_SETS = ("def2-universal-jfit", "def2-universal-jkfit")
+
+
+def default_auxbasis(functional):
+    return DEFAULT_AUXBASIS_SETS[has_exact_exchange(functional)]
+
 
 BASIS_INFO = {
     "sto-3g": "Minimal basis: one function per occupied atomic orbital, each a fit of 3 Gaussians. Fast but qualitative.",
@@ -260,13 +393,28 @@ BASIS_INFO = {
 
 
 # Damping functions for which simple-dftd3 (the package PyFock's D3 correction uses) has parameters
-# for each functional, checked against dftd3 1.7.0. LDA and TASK have none.
+# for each functional, checked against dftd3 1.7.0. Functionals not listed have none, or already describe
+# dispersion with VV10. (dftd3's Becke-Johnson sets named wb97x, b97m and wb97m belong to refitted
+# functionals, not to the ones here.)
 D3_DAMPING = {
-    "LDA": (), "HF": ("d3bj", "d3zero"), "PBE": ("d3bj", "d3zero"), "PBESOL": ("d3bj", "d3zero"),
+    "HF": ("d3bj", "d3zero"), "PBE": ("d3bj", "d3zero"), "PBESOL": ("d3bj", "d3zero"),
     "RPBE": ("d3bj", "d3zero"), "PW91": ("d3bj",), "BP86": ("d3bj", "d3zero"), "BLYP": ("d3bj", "d3zero"),
-    "B3LYP": ("d3bj", "d3zero"), "PBE0": ("d3bj", "d3zero"), "R2SCAN": ("d3bj",), "TPSS": ("d3bj", "d3zero"),
-    "M06L": ("d3zero",), "TASK": (),
+    "R2SCAN": ("d3bj",), "SCAN": ("d3bj", "d3zero"), "TPSS": ("d3bj", "d3zero"), "M06L": ("d3zero",),
+    "REVTPSS": ("d3bj", "d3zero"), "M11L": ("d3zero",), "MN12L": ("d3bj",),
+    "B3LYP": ("d3bj", "d3zero"), "B3LYP5": ("d3bj", "d3zero"), "PBE0": ("d3bj", "d3zero"),
+    "TPSSh": ("d3bj", "d3zero"), "TPSS0": ("d3bj", "d3zero"),
+    "R2SCANh": ("d3bj",), "R2SCAN0": ("d3bj",), "R2SCAN50": ("d3bj",),
+    "CAM-B3LYP": ("d3bj", "d3zero"), "wB97X-D3": ("d3zero",), "LC-wPBE": ("d3bj", "d3zero"), "HSE06": ("d3bj", "d3zero"),
+    "Skala-1.1": ("d3bj",),
 }
+D3_METHODS = {"wB97X-D3": "wb97x"}  # dftd3's name where it is not simply the functional's
+
+
+def d3_method(functional):
+    """The functional's name in dftd3's parameter tables (which ignore case and hyphens)."""
+    return D3_METHODS.get(functional, functional.lower())
+
+
 D3_DAMPING_LABELS = {"d3bj": "Becke–Johnson, D3(BJ)", "d3zero": "zero damping, D3(0)"}
 
 # Frozen-density embedding and subsystem DFT
@@ -326,8 +474,10 @@ H      0.363167    -0.088656    -2.499517
 H     -0.405833    -0.837656    -3.729717""",
 }
 
-# Functionals PyFock's FDE and sDFT implement natively (LDA, GGA, meta-GGA and global hybrids).
-EMBEDDING_FUNCTIONALS = ["LDA", "PBE", "BLYP", "BP86", "PW91", "RPBE", "PBESOL", "TPSS", "R2SCAN", "B3LYP", "PBE0"]
+# Functionals PyFock's FDE and sDFT support: the native LDA, GGA, meta-GGA and global hybrid ones. They have no
+# range-separated hybrids, no VV10 or rVV10, and nothing that needs pylibxc.
+EMBEDDING_FUNCTIONALS = [name for name, value in XC_FUNCTIONALS.items()
+                         if isinstance(value, str) and FUNCTIONAL_INFO[name][0] in ("LDA", "GGA", "meta-GGA", "Hybrid")]
 
 # Kinetic-energy functionals for the non-additive kinetic term (names PyFock's XC.kinetic accepts).
 KINETIC_FUNCTIONALS = {

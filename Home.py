@@ -24,10 +24,11 @@ from ase.io import read as ase_read
 from plotly.subplots import make_subplots
 
 import mol_viewer
-from calculation_workflow import dftd3_available, gpu_status
+from calculation_workflow import density_fitting, dftd3_available, functional_needs, gpu_status, has_pyscf_reference
 from dft_options import (
     BASIS_INFO, BASIS_SETS, D3_DAMPING, D3_DAMPING_LABELS, EXAMPLE_MOLECULE_CHOICES, EXAMPLE_MOLECULES,
-    FUNCTIONAL_INFO, PYSCF_XC_FUNCTIONALS, XC_FUNCTIONALS,
+    DEFAULT_AUXBASIS_SETS, FUNCTIONAL_INFO, PYSCF_XC_FUNCTIONALS, XC_FUNCTIONALS, d3_method, default_auxbasis,
+    has_nonlocal_correlation,
 )
 import deployment
 import local_mode
@@ -53,7 +54,7 @@ MAX_VIEWER_SURFACES = 6
 TASKS = ["Single point", "Optimize geometry"]
 DEFAULTS = {
     "ds_molecule": "Water", "ds_xyz_custom": "", "ds_xc": "LDA", "ds_basis": "sto-3g", "ds_ao": "SAO",
-    "ds_aux": "def2-universal-jfit", "ds_grid": 3, "ds_guess": "sano", "ds_conv": 1e-6, "ds_maxit": 20,
+    "ds_aux": "def2-universal-jfit", "ds_df": True, "ds_grid": 3, "ds_guess": "sano", "ds_conv": 1e-6, "ds_maxit": 20,
     "ds_also": [], "ds_res": 40, "ds_arrow_scale": 1.0, "ds_unit": "Ha", "ds_orbital": None,
     "ds_task": TASKS[0], "ds_optimizer": "LBFGS", "ds_fmax": 0.02, "ds_max_cycles": MAX_OPTIMIZATION_CYCLES if deployment.hosted() else deployment.LOCAL_OPTIMIZATION_CYCLES,
     "ds_d3": False, "ds_d3_damping": "d3bj", "ds_d3_atm": False, "ds_gpu": False,
@@ -112,6 +113,13 @@ def _store(key):
 def _set(key, value):
     st.session_state[key] = value
     st.session_state["_keep_" + key] = value
+
+
+def functional_changed():
+    """The auxiliary basis follows the functional (exact exchange needs the larger set) unless it is one the user typed."""
+    _store("ds_xc")
+    if st.session_state.get("_keep_ds_aux", DEFAULTS["ds_aux"]).strip().lower() in DEFAULT_AUXBASIS_SETS:
+        _set("ds_aux", default_auxbasis(st.session_state.ds_xc))
 
 
 def set_custom_structure(xyz_text, notice=None):
@@ -176,8 +184,8 @@ def surface_name(key, homo, lumo):
 
 
 def forces_supported(dft):
-    # PyFock's analytical gradient (DFT_Grad) covers every functional offered here: LDA, GGA, meta-GGA,
-    # HF and global hybrids, with or without density fitting. It only needs a converged SCF.
+    # PyFock's analytical gradient (DFT_Grad) covers every functional offered here, with or without
+    # density fitting. It only needs a converged SCF.
     return bool(dft.converged)
 
 
@@ -212,7 +220,7 @@ def optimization_script(opt, use_gpu):
         functional=o["xc_functional"], basis_set=o["basis_set"], auxiliary_basis=o["auxbasis"].strip() or "def2-universal-jfit",
         scf_convergence=o["conv_crit"], scf_max_iterations=o["max_iterations"], use_sao_basis=o["use_sao_basis"],
         grid_level=o["grid_level"], initial_guess=o["initial_guess"], ncores=o["ncores"], max_cycles=o["max_cycles"],
-        dispersion=o["dispersion"], use_gpu=use_gpu,
+        dispersion=o["dispersion"], use_gpu=use_gpu, density_fitting=density_fitting(o),
     )
 
 
@@ -229,6 +237,7 @@ def results_summary(result, homo, lumo):
             "kinetic": dft.Kinetic_energy, "nuclear_electron": dft.Nuc_energy, "coulomb": dft.J_energy,
             "exchange_correlation": dft.XC_energy, "nuclear_repulsion": dft.Nuclear_repulsion_energy,
             "exact_exchange": getattr(dft, "Exx_energy", 0.0), "ecp": getattr(dft, "ECP_energy", 0.0),
+            "nonlocal_correlation": getattr(dft, "NLC_energy", None) or 0.0,
         },
         "homo_index": homo, "lumo_index": lumo,
         "mo_energies_Ha": np.asarray(dft.mo_energies).tolist(), "mo_occupations": np.asarray(dft.mo_occupations).tolist(),
@@ -345,7 +354,7 @@ def queue_run():
         tasks.append({"kind": "homo_lumo"})
     if "Density" in also:
         tasks.append({"kind": "cube", "orbital": None})
-    if "PySCF check" in also:
+    if "PySCF check" in also and has_pyscf_reference(st.session_state.get("ds_xc")):
         tasks.append({"kind": "comparison"})
     queue(*tasks)
 
@@ -455,17 +464,27 @@ def use_optimized_structure():
 # ---------------------------------------------------------------- current settings
 molecule_xyz = st.session_state[XYZ_KEY]
 atoms, atoms_error = parse_atoms(molecule_xyz)
+if st.session_state.ds_xc not in XC_FUNCTIONALS:
+    st.session_state.ds_xc = DEFAULTS["ds_xc"]
 xc_now = st.session_state.ds_xc
+# Functionals whose library is missing here are left out, except one a saved run or project uses.
+functional_choices = [k for k in XC_FUNCTIONALS if k == xc_now or functional_needs(k) is None]
+hidden_functionals = [k for k in XC_FUNCTIONALS if k not in functional_choices]
+hidden_text = "" if not hidden_functionals else (
+    " Not offered because their library is missing here: "
+    + "; ".join(f"{', '.join(k for k in hidden_functionals if functional_needs(k) == need)} (needs {need})"
+                for need in dict.fromkeys(functional_needs(k) for k in hidden_functionals)) + ".")
 d3_choices = D3_DAMPING.get(xc_now, ())
 d3_installed = dftd3_available()
 d3_on = bool(st.session_state.ds_d3) and bool(d3_choices) and d3_installed
 d3_damping = st.session_state.ds_d3_damping if st.session_state.ds_d3_damping in d3_choices else (d3_choices[0] if d3_choices else "d3bj")
 settings = dict(
     xyz_content=molecule_xyz, basis_set=st.session_state.ds_basis, auxbasis=st.session_state.ds_aux,
+    density_fitting=bool(st.session_state.ds_df),
     xc_functional=xc_now, grid_level=int(st.session_state.ds_grid),
     initial_guess=st.session_state.ds_guess, conv_crit=float(st.session_state.ds_conv),
     max_iterations=int(st.session_state.ds_maxit), ncores=deployment.cores(), use_sao_basis=st.session_state.ds_ao == "SAO",
-    dispersion={"method": xc_now.lower(), "version": d3_damping, "atm": bool(st.session_state.ds_d3_atm)} if d3_on else None,
+    dispersion={"method": d3_method(xc_now), "version": d3_damping, "atm": bool(st.session_state.ds_d3_atm)} if d3_on else None,
 )
 gpu_wanted = bool(st.session_state.ds_gpu)
 gpu_here, gpu_reason = gpu_status()
@@ -499,6 +518,7 @@ def history_row(task, energy_ha, gap_ev, steps, converged, elapsed, ran_on_gpu):
         "Basis": settings["basis_set"],
         "AO": "SAO" if settings["use_sao_basis"] else "CAO",
         "Grid": "–" if settings["xc_functional"] == "HF" else settings["grid_level"],
+        "RI": "on" if settings["density_fitting"] else "off",
         "Energy (Ha)": float(energy_ha),
         "Gap (eV)": gap_ev,
         "Iterations / cycles": int(steps),
@@ -1009,9 +1029,11 @@ with work_col:
         st.markdown("##### 2 · Method")
         method_left, method_right = st.columns(2)
         method_left.selectbox(
-            "Functional", list(XC_FUNCTIONALS), key="ds_xc", on_change=_store, args=("ds_xc",),
+            "Functional", functional_choices, key="ds_xc", on_change=functional_changed,
             format_func=lambda k: k if FUNCTIONAL_INFO[k][0] == k else f"{k} · {FUNCTIONAL_INFO[k][0]}",
-            help="The exchange–correlation approximation. Families climb Jacob's ladder: LDA → GGA → meta-GGA → hybrid. See Learn.",
+            help="The exchange–correlation approximation; type to search the list. Families climb Jacob's ladder: LDA → GGA → "
+                 "meta-GGA → hybrid. RS hybrids (range-separated) change the share of exact exchange with distance; VV10 and rVV10 "
+                 "add nonlocal correlation, which describes dispersion. See Learn." + hidden_text,
         )
         method_right.selectbox(
             "Basis set", BASIS_SETS, key="ds_basis", on_change=_store, args=("ds_basis",),
@@ -1019,6 +1041,9 @@ with work_col:
                  + (f" The hosted app allows up to {deployment.HOSTED_LIMITS['basis_functions']} basis functions." if deployment.hosted() else ""),
         )
         st.caption(f"{FUNCTIONAL_INFO[xc_now][2]} **Basis:** {BASIS_INFO[st.session_state.ds_basis]}")
+        if functional_needs(xc_now):
+            st.caption(f":orange[{xc_now} needs {functional_needs(xc_now)}, which is not installed here: saved results can be shown, "
+                       "but it cannot run.]")
         ao_col, adv_col = st.columns([1, 1], vertical_alignment="bottom")
         ao_col.radio(
             "Atomic orbitals", ["SAO", "CAO"], key="ds_ao", on_change=_store, args=("ds_ao",), horizontal=True,
@@ -1026,8 +1051,13 @@ with work_col:
         )
         is_hf = xc_now == "HF"
         with adv_col.popover("Advanced", icon=":material/tune:", use_container_width=True):
-            st.text_input("Auxiliary basis", key="ds_aux", on_change=_store, args=("ds_aux",),
-                          help="Density fitting expands the electron density in this basis to speed up the Coulomb term.")
+            st.toggle("Density fitting (RI)", key="ds_df", on_change=_store, args=("ds_df",),
+                      help="On: the density is expanded in an auxiliary basis, which makes the Coulomb term and the exact exchange of "
+                           "HF and hybrids much faster, with a very small error. Off: exact four-center integrals; slower, and heavy "
+                           "for large molecules.")
+            st.text_input("Auxiliary basis", key="ds_aux", on_change=_store, args=("ds_aux",), disabled=not st.session_state.ds_df,
+                          help="The basis for density fitting. def2-universal-jfit is made for the Coulomb term; HF and hybrids also "
+                               "fit the exact exchange and use def2-universal-jkfit. Not used when density fitting is off.")
             st.slider("Integration grid level", 0, 5, key="ds_grid", on_change=_store, args=("ds_grid",), disabled=is_hf,
                       help="Accuracy of the numerical grid for the XC energy: 0 is coarsest, 5 finest. Not used for HF.")
             st.radio("Initial guess", ["sano", "core"], key="ds_guess", on_change=_store, args=("ds_guess",), horizontal=True,
@@ -1047,7 +1077,8 @@ with work_col:
         switch_left.toggle(
             "D3 dispersion", key="ds_d3", on_change=_store, args=("ds_d3",), disabled=not d3_installed,
             help="Grimme's DFT-D3 correction for London dispersion, added after the SCF (energy and forces). "
-                 "Damping options are under Advanced. LDA and TASK have no D3 parameters." if d3_installed else
+                 "Damping options are under Advanced. Not every functional has D3 parameters, and those with VV10 or rVV10 "
+                 "already describe dispersion." if d3_installed else
                  "Needs the dftd3 package (pip install dftd3, or conda install -c conda-forge dftd3-python), which is not installed here.",
         )
         switch_right.toggle(
@@ -1055,7 +1086,9 @@ with work_col:
             help="Run on an NVIDIA GPU through CuPy. Where there is none (as on the hosted app), calculations still run on the "
                  "CPU, and the downloadable scripts are written for the GPU.",
         )
-        if st.session_state.ds_d3 and not d3_choices and d3_installed:
+        if st.session_state.ds_d3 and has_nonlocal_correlation(xc_now) and d3_installed:
+            st.caption(f":orange[{xc_now} already describes dispersion through its nonlocal correlation, so D3 is not added.]")
+        elif st.session_state.ds_d3 and not d3_choices and d3_installed:
             st.caption(f":orange[{xc_now} has no D3 parameters, so no dispersion correction is applied. "
                        "Pick a functional that has them, such as PBE or B3LYP.]")
         elif not d3_installed:
@@ -1067,7 +1100,8 @@ with work_col:
             st.caption(f":material/memory: Calculations run on the GPU: {gpu_reason}.")
         grid_text = "no grid (HF)" if is_hf else f"grid {st.session_state.ds_grid}"
         d3_text = f" · D3: {D3_DAMPING_LABELS[d3_damping].split(', ')[1]}{' + ATM' if st.session_state.ds_d3_atm else ''}" if d3_on else ""
-        st.caption(f"⚙ {st.session_state.ds_aux} · {grid_text} · {'SANO' if st.session_state.ds_guess == 'sano' else 'Core'} guess · "
+        ri_text = f"RI with {st.session_state.ds_aux}" if st.session_state.ds_df else "no density fitting"
+        st.caption(f"⚙ {ri_text} · {grid_text} · {'SANO' if st.session_state.ds_guess == 'sano' else 'Core'} guess · "
                    f"ΔE < {float(st.session_state.ds_conv):.0e} Ha · ≤ {st.session_state.ds_maxit} iterations{d3_text}")
 
         st.markdown("##### 3 · Run")
@@ -1092,6 +1126,8 @@ with work_col:
                  ["Forces", "Dipole", "HOMO & LUMO", "Density", "PySCF check"],
                  selection_mode="multi", key="ds_also", on_change=_store, args=("ds_also",),
                  help="Selected properties are computed right after the SCF. You can also add them later from the tabs.")
+        if "PySCF check" in (st.session_state.ds_also or []) and not has_pyscf_reference(xc_now):
+            st.caption(f":orange[PySCF does not have {xc_now}, so the PySCF check is skipped.]")
         if LOCAL:
             duplicate = st.session_state.get("ds_duplicate")
             if duplicate and duplicate["fingerprint"] != (fp_opt if optimizing else fp_scf):
@@ -1156,6 +1192,8 @@ with work_col:
                 ("Exchange–correlation", dft.XC_energy), ("Nuclear repulsion", dft.Nuclear_repulsion_energy),
                 ("Exact exchange", getattr(dft, "Exx_energy", 0.0)), ("ECP", getattr(dft, "ECP_energy", 0.0)),
             ]
+            if getattr(dft, "NLC_energy", None):
+                components.insert(4, ("Nonlocal correlation", dft.NLC_energy))
             if result["settings"]["dispersion"]:
                 components.append(("Dispersion (D3)", result.get("dispersion_energy", 0.0)))
             st.markdown("**Energy components**")
@@ -1178,6 +1216,7 @@ with work_col:
             saved = result["settings"]
             st.caption(f"Completed calculation: {saved['xc_functional']}{'-D3' if saved['dispersion'] else ''} · {saved['basis_set']} · "
                        f"{'SAO' if saved['use_sao_basis'] else 'CAO'} · grid {saved['grid_level']} · {saved['initial_guess'].upper()} guess · "
+                       f"{'density fitting' if density_fitting(saved) else 'no density fitting'} · "
                        f"ran on the {device_text(result.get('ran_on_gpu'))}")
             if LOCAL:
                 shown = result["run"]
@@ -1427,8 +1466,13 @@ with work_col:
         if result is None:
             st.info(need_run)
         elif result["comparison"] is None:
-            st.markdown("Repeat the same calculation (molecule, basis, auxiliary basis, functional, grid level) with **PySCF**, an established code, to check PyFock's energy.")
-            st.button("Compare with PySCF", icon=":material/balance:", on_click=queue, args=({"kind": "comparison"},))
+            fitted = density_fitting(result["settings"])
+            st.markdown(f"Repeat the same calculation (molecule, basis, {'auxiliary basis' if fitted else 'no density fitting'}, functional, "
+                        "grid level) with **PySCF**, an established code, to check PyFock's energy.")
+            if has_pyscf_reference(result["settings"]["xc_functional"]):
+                st.button("Compare with PySCF", icon=":material/balance:", on_click=queue, args=({"kind": "comparison"},))
+            else:
+                st.info(f"PySCF does not have {result['settings']['xc_functional']}, so there is nothing to compare with.")
         else:
             comparison = result["comparison"]
             reference = result["energy"] - result.get("dispersion_energy", 0.0)
@@ -1536,7 +1580,7 @@ with work_col:
         st.markdown("#### The self-consistent field (SCF) cycle")
         st.markdown(
             "1. **Initial guess** — a starting electron density: SANO adds up atomic densities; Core diagonalizes the one-electron Hamiltonian.\n"
-            "2. **Build the Kohn–Sham matrix** from that density: kinetic and nuclear terms, the Coulomb repulsion **J** (accelerated by density fitting with the auxiliary basis), and the exchange–correlation potential integrated on a numerical grid (plus exact exchange for HF and hybrids).\n"
+            "2. **Build the Kohn–Sham matrix** from that density: kinetic and nuclear terms, the Coulomb repulsion **J** (accelerated by density fitting with the auxiliary basis, unless that is switched off), and the exchange–correlation potential integrated on a numerical grid (plus exact exchange for HF and hybrids).\n"
             "3. **Solve** the matrix eigenvalue problem for new orbitals and orbital energies.\n"
             "4. **Rebuild the density** from the occupied orbitals, extrapolate with DIIS, and repeat until the energy change falls below the convergence criterion."
         )
@@ -1545,15 +1589,29 @@ with work_col:
         st.latex(r"\mathbf F\,\mathbf C = \mathbf S\,\mathbf C\,\boldsymbol\varepsilon, \qquad E = T_s + E_{\mathrm{ne}} + J + E_{\mathrm{xc}} + E_{\mathrm{nn}}")
         st.caption("In a basis of atomic orbitals χ, each orbital is φᵢ = Σ C_μi χ_μ; F is the Kohn–Sham (Fock) matrix and S the overlap matrix.")
         st.markdown("#### Jacob's ladder of functionals")
-        ladder = pd.DataFrame({
-            "Rung": [1, 2, 3, 4, 5],
-            "Family": ["LDA", "GGA", "meta-GGA", "Hybrid", "Double hybrid / RPA"],
-            "Depends on": ["density ρ", "ρ and its gradient ∇ρ", "ρ, ∇ρ and kinetic energy density τ", "… plus a share of exact exchange", "… plus virtual orbitals"],
-            "In this app": ["LDA", "PBE, PBESOL, RPBE, PW91, BP86, BLYP", "R2SCAN, TPSS, M06L, TASK", "B3LYP, PBE0", "—"],
-        })
-        st.dataframe(ladder, hide_index=True, use_container_width=True)
+        ladder = [("LDA", "density ρ"), ("GGA", "ρ and its gradient ∇ρ"), ("meta-GGA", "ρ, ∇ρ and kinetic energy density τ"),
+                  ("Hybrid", "… plus a share of exact exchange"), ("Double hybrid, RPA", "… plus virtual orbitals")]
+        st.markdown("| Rung | Depends on | In this app |\n|---|---|---|\n" + "\n".join(
+            f"| {step} · {name} | {depends} | {', '.join(k for k in functional_choices if FUNCTIONAL_INFO[k][1] == step) or '—'} |"
+            for step, (name, depends) in enumerate(ladder, 1)))
         rung_text = "is not on the ladder (no correlation)" if rung == 0 else f"is on rung {rung} ({family})"
         st.caption(f"Your choice, **{xc_now}**, {rung_text}. {about} Higher rungs are usually more accurate and more expensive.")
+        st.markdown("#### Range-separated hybrids")
+        st.markdown("These hybrids split the electron repulsion into a short- and a long-range part and use a different share of exact "
+                    "exchange in each. Most, such as CAM-B3LYP and the ωB97 family, use more at long range, which corrects "
+                    "charge-transfer states and frontier orbital energies; the screened hybrid HSE06 uses it at short range only.")
+        st.latex(r"\frac{1}{r} = \frac{1-\mathrm{erf}(\omega r)}{r} + \frac{\mathrm{erf}(\omega r)}{r}")
+        st.markdown("#### Nonlocal correlation (VV10)")
+        st.markdown("VV10 and its revision rVV10 describe London dispersion from the density itself, by letting every pair of points "
+                    "interact through a kernel Φ that depends on the density and its gradient at both:")
+        st.latex(r"E_c^{\mathrm{nl}} = \int \rho(\mathbf r)\left[\beta + \tfrac12\int \rho(\mathbf r')\,\Phi(\mathbf r,\mathbf r')\,d^3r'\right]d^3r")
+        st.caption("PyFock includes it in the SCF and in the forces. It is listed as its own term among the energy components.")
+        st.markdown("#### Density fitting (RI)")
+        st.markdown("The Coulomb term needs integrals over four basis functions, whose number grows with the fourth power of the basis size. "
+                    "Density fitting (resolution of the identity) expands products of basis functions in an auxiliary basis (P, Q), so that "
+                    "integrals over three and two functions are enough:")
+        st.latex(r"(\mu\nu|\lambda\sigma) \approx \sum_{PQ} (\mu\nu|P)\,(P|Q)^{-1}\,(Q|\lambda\sigma)")
+        st.caption("Exact exchange can be fitted in the same way. Switch density fitting off under Advanced to use the four-center integrals themselves.")
         st.markdown("#### Basis sets")
         st.dataframe(pd.DataFrame({"Basis set": list(BASIS_INFO), "What it is": list(BASIS_INFO.values())}), hide_index=True, use_container_width=True)
         st.caption("SAO uses spherical (pure) d and f functions (5 and 7 per shell); CAO uses Cartesian ones (6 and 10). The extra Cartesian functions slightly change energies.")

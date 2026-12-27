@@ -17,7 +17,7 @@ dependencies:
       - pandas
       - plotly
       - pyscf
-      - pyfock==0.2.7
+      - pyfock==0.2.8
       - numba==0.68.1
       - llvmlite==0.50.0
       - ase

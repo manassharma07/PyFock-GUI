@@ -1,10 +1,11 @@
 """Use the prebuilt PyFock Numba kernels in numba_cache/ so the hosted app skips JIT compilation.
 
 Import this before anything imports numba or pyfock (first line of Home.py and every page).
-It only acts when the running Python, Numba and platform match what numba_cache/ was built
+It only acts when the running Python, PyFock, Numba and platform match what numba_cache/ was built
 for (see numba_cache/manifest.json); otherwise PyFock compiles on first use as before.
-Numba checks each cached kernel against a hash of its source file, so a cache entry that
-does not match the installed PyFock is ignored and recompiled, never used wrongly.
+Numba checks a cached kernel only against its own source file, not against the files it calls,
+so kernels built for another PyFock version could silently give wrong results: the cache is used
+only with the PyFock version it was built for.
 Rebuild with numba_cache/build_cache.sh.
 """
 import hashlib
@@ -102,6 +103,9 @@ def _install():
     numba_version = metadata.version("numba")
     if numba_version != manifest["numba"]:
         return f"not used: built for Numba {manifest['numba']}, installed {numba_version}"
+    pyfock_version = metadata.version("pyfock")
+    if pyfock_version != manifest["pyfock"]:
+        return f"not used: built for PyFock {manifest['pyfock']}, installed {pyfock_version}"
     spec = util.find_spec("pyfock")
     if spec is None or not spec.submodule_search_locations:
         return "not used: pyfock is not installed"
@@ -114,9 +118,7 @@ def _install():
         done.write_text(str(count))
     os.environ["NUMBA_CACHE_DIR"] = str(target)
     os.environ["NUMBA_CPU_NAME"] = manifest["cpu_name"]
-    pyfock_version = metadata.version("pyfock")
-    note = "" if pyfock_version == manifest["pyfock"] else f" (built for PyFock {manifest['pyfock']}, installed {pyfock_version}; unchanged files still hit)"
-    return f"active: {manifest['kernels']} precompiled PyFock kernels{note}"
+    return f"active: {manifest['kernels']} precompiled PyFock kernels"
 
 
 try:

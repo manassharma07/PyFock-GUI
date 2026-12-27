@@ -98,6 +98,7 @@ def scf_record(result):
             "coulomb": _number(getattr(dft, "J_energy", None)), "exchange_correlation": _number(getattr(dft, "XC_energy", None)),
             "nuclear_repulsion": _number(getattr(dft, "Nuclear_repulsion_energy", None)),
             "exact_exchange": _number(getattr(dft, "Exx_energy", 0.0)), "ecp": _number(getattr(dft, "ECP_energy", 0.0)),
+            "nonlocal_correlation": _number(getattr(dft, "NLC_energy", None) or 0.0),
         },
         "homo_index": homo, "lumo_index": lumo,
         "mo_energies_Ha": energies.tolist(), "mo_occupations": occupations.tolist(),
@@ -304,7 +305,8 @@ def optimize_job(run_dir, job):
         auxiliary_basis=settings["auxbasis"].strip() or "def2-universal-jfit", scf_convergence=settings["conv_crit"],
         scf_max_iterations=settings["max_iterations"], use_sao_basis=settings["use_sao_basis"],
         grid_level=settings["grid_level"], initial_guess=settings["initial_guess"], ncores=settings["ncores"],
-        max_cycles=optimizer["max_cycles"], dispersion=settings["dispersion"], use_gpu=gpu))
+        max_cycles=optimizer["max_cycles"], dispersion=settings["dispersion"], use_gpu=gpu,
+        density_fitting=calculation_workflow.density_fitting(settings)))
 
     def on_step(records):
         projects.write_json(folder / "progress.json", {"records": records, "fmax": optimizer["fmax"],

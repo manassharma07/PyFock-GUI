@@ -43,6 +43,7 @@ class EmbeddingPageTest(unittest.TestCase):
             self.assertFalse(app.exception, app.exception)
             sent = embed.call_args[0][0]
             self.assertEqual((sent["method"], sent["active_atoms"], sent["fat_cycles"]), ("FDE", [0, 1, 2], 1))
+            self.assertTrue(sent["use_sao_basis"] and sent["density_fitting"])  # the defaults
             self.assertEqual(ks.call_count, 1)
             self.assertTrue(any(m.label == "FDE − KS" for m in app.metric))
             self.assertTrue(any(b.label == "Embedding potential (NumPy .npz)" for b in app.get("download_button")))
@@ -59,6 +60,22 @@ class EmbeddingPageTest(unittest.TestCase):
             self.assertEqual(sent["subsystems"], [[0, 1, 2], [3, 4, 5], [6, 7, 8]])
             self.assertTrue(sent["harris_step"])
             self.assertTrue(any(m.label == "Harris energy" for m in app.metric))
+
+    def test_density_fitting_switch_and_auxiliary_basis(self):
+        with patch("embedding_workflow.run_embedding", side_effect=fake_embedding) as embed, \
+             patch("embedding_workflow.run_kohn_sham_reference", return_value={"energy": -228.11, "elapsed": 1.0, "converged": True, "iterations": 9}):
+            app = AppTest.from_file(PAGE).run(timeout=60)
+            self.assertEqual(app.radio(key="em_ao").value, "SAO")
+            app.selectbox(key="em_xc").set_value("R2SCAN0").run()
+            self.assertEqual(app.session_state.em_aux, "def2-universal-jkfit")
+            app.toggle(key="em_df").set_value(False).run()
+            self.assertTrue(app.text_input(key="em_aux").disabled)
+            next(b for b in app.button if b.label == "Run FDE").click().run()
+            self.assertFalse(app.exception, app.exception)
+            self.assertFalse(embed.call_args[0][0]["density_fitting"])
+            script = next(c for c in app.code if "from pyfock import" in c.value).value
+            compile(script, "<download>", "exec")
+            self.assertIn("fde.isDF = False", script)
 
     def test_all_fragments_active_is_refused(self):
         app = AppTest.from_file(PAGE).run(timeout=60)

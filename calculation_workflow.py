@@ -1,6 +1,7 @@
 """Session-owned SCF results and optional post-SCF calculations."""
 import functools
 import importlib.util
+import os
 from pathlib import Path
 import tempfile
 import time
@@ -8,6 +9,7 @@ import time
 import numpy as np
 
 import deployment
+from dft_options import GRID_RESPONSE_FUNCTIONALS, PYSCF_XC_FUNCTIONALS, XC_FUNCTIONALS
 
 
 @functools.lru_cache(maxsize=1)
@@ -28,6 +30,28 @@ def gpu_status():
 def dftd3_available():
     """Whether the simple-dftd3 package that PyFock's D3 correction uses is installed."""
     return importlib.util.find_spec("dftd3") is not None
+
+
+def functional_needs(functional):
+    """What has to be installed before this functional can run on this machine, or None when it can."""
+    if functional == "Skala-1.1":
+        if importlib.util.find_spec("torch") is None:
+            return "PyTorch (pip install torch)"
+        if not os.environ.get("SKALA_LOCAL_MODEL_PATH") and importlib.util.find_spec("huggingface_hub") is None:
+            return "huggingface_hub (pip install huggingface_hub)"
+    elif isinstance(XC_FUNCTIONALS.get(functional), list) and importlib.util.find_spec("pylibxc") is None:
+        return "pylibxc (conda install -c conda-forge pylibxc)"
+    return None
+
+
+def density_fitting(settings):
+    """Whether the settings use density fitting (RI). Settings saved before there was a choice do."""
+    return bool(settings.get("density_fitting", True))
+
+
+def has_pyscf_reference(functional):
+    """Whether PySCF has this functional, for the PySCF check."""
+    return functional == "HF" or functional in PYSCF_XC_FUNCTIONALS
 
 
 def use_gpu_for(settings):
@@ -56,15 +80,17 @@ def run_scf(settings, start_dmat=None):
                          'closed-shell molecules only.')
     mol, basis = build_system(settings)
     deployment.check_size(int(basis.bfs_nao))
-    auxbasis = Basis(mol, {'all': Basis.load(mol=mol, basis_name=settings['auxbasis'])})
+    fitted = density_fitting(settings)
+    auxbasis = Basis(mol, {'all': Basis.load(mol=mol, basis_name=settings['auxbasis'])}) if fitted else None
     dispersion = settings.get('dispersion')
     on_gpu = use_gpu_for(settings)
-    dft = DFT(mol, basis, auxbasis, xc=settings['xc_functional'],
+    dft = DFT(mol, basis, auxbasis, xc=XC_FUNCTIONALS.get(settings['xc_functional'], settings['xc_functional']),
               gridsLevel=settings['grid_level'], dmat_guess_method=settings['initial_guess'],
               use_gpu=on_gpu, dispersion=dispersion['method'] if dispersion else None)
     if dispersion:
         dft.dispersion_version = dispersion['version']
         dft.dispersion_atm = bool(dispersion['atm'])
+    dft.isDF = fitted  # False: exact four-center integrals
     dft.conv_crit = settings['conv_crit']
     dft.max_itr = settings['max_iterations']
     dft.ncores = settings['ncores']
@@ -91,7 +117,9 @@ def _atomic_numbers(xyz_text):
 
 def calculate_forces(result):
     from pyfock import DFT_Grad
-    return np.asarray(DFT_Grad(result['dft']).calculate()['forces'])
+    # None: PyFock's default (no grid response, except for Skala)
+    response = True if result['settings']['xc_functional'] in GRID_RESPONSE_FUNCTIONALS else None
+    return np.asarray(DFT_Grad(result['dft'], grid_response=response).calculate()['forces'])
 
 
 def calculate_dipole(result):
@@ -119,12 +147,17 @@ def generate_cube(result, orbital, resolution):
 def compare_energy(result, xc_mapping):
     from pyscf import gto, dft, scf
     s = result['settings']
+    if not has_pyscf_reference(s['xc_functional']):
+        raise ValueError(f"PySCF does not have {s['xc_functional']}, so there is nothing to compare with.")
     mol = gto.M(atom='\n'.join(s['xyz_content'].strip().splitlines()[2:]),
                 basis=s['basis_set'], cart=not s['use_sao_basis'], verbose=4)
     if s['xc_functional'] == 'HF':
-        mf = scf.RHF(mol).density_fit(auxbasis=s['auxbasis'])
+        mf = scf.RHF(mol)
     else:
-        mf = dft.RKS(mol).density_fit(auxbasis=s['auxbasis'])
+        mf = dft.RKS(mol)
+    if density_fitting(s):
+        mf = mf.density_fit(auxbasis=s['auxbasis'])
+    if s['xc_functional'] != 'HF':
         mf.xc = xc_mapping[s['xc_functional']]
         mf.grids.level = s['grid_level']
     mf.conv_tol = s['conv_crit']
@@ -136,11 +169,22 @@ def compare_energy(result, xc_mapping):
 def build_input_script(result, use_gpu=False):
     s = result['settings']
     dispersion = s.get('dispersion')
+    fitted = density_fitting(s)
+    xc = XC_FUNCTIONALS.get(s['xc_functional'], s['xc_functional'])
     extra = ''
     if dispersion:
         extra += f', dispersion={dispersion["method"]!r}'
     if use_gpu:
         extra += ', use_gpu=True'
+    if fitted:
+        auxbasis_lines = f'''# Load the auxiliary basis used to accelerate integrals through density fitting.
+auxbasis = Basis(mol, {{"all": Basis.load(mol=mol, basis_name={s['auxbasis']!r})}})'''
+    else:
+        auxbasis_lines = '''# No density fitting: exact four-center integrals, which need no auxiliary basis.
+auxbasis = None'''
+    xc_note = '' if isinstance(xc, str) else (
+        f'\n# {s["xc_functional"]} is given by its LibXC ID{"s" if len(xc) > 1 else ""}; PyFock evaluates it with pylibxc '
+        '(conda install -c conda-forge pylibxc).')
 
     xyz_text = s['xyz_content'].strip().replace('\\', '\\\\').replace('"', '\\"')
     script = f'''# PyFock calculation generated by PyFock GUI
@@ -172,12 +216,12 @@ mol = Mol(coordfile="molecule.xyz")
 # Load the orbital basis for all atoms; it represents the molecular orbitals.
 basis = Basis(mol, {{"all": Basis.load(mol=mol, basis_name={s['basis_set']!r})}})
 
-# Load the auxiliary basis used to accelerate integrals through density fitting.
-auxbasis = Basis(mol, {{"all": Basis.load(mol=mol, basis_name={s['auxbasis']!r})}})
+{auxbasis_lines}
 
-# Create the DFT object with the chosen functional, native grid level, and initial guess.
-dft = DFT(mol, basis, auxbasis, xc={s['xc_functional']!r},
+# Create the DFT object with the chosen functional, native grid level, and initial guess.{xc_note}
+dft = DFT(mol, basis, auxbasis, xc={xc!r},
           gridsLevel={s['grid_level']}, dmat_guess_method={s['initial_guess']!r}{extra})
+dft.isDF = {fitted!r}
 dft.conv_crit = {s['conv_crit']!r}
 dft.max_itr = {s['max_iterations']}
 dft.ncores = ncores
@@ -204,9 +248,12 @@ dft.dispersion_atm = {bool(dispersion["atm"])!r}
         script += 'print("Ran on the GPU:", dft.use_gpu)\n'
     for action in result['actions']:
         if action['kind'] == 'forces':
-            script += '''\n# Forces from the converged SCF result
+            response, note = '', ''
+            if s['xc_functional'] in GRID_RESPONSE_FUNCTIONALS:
+                response, note = ', grid_response=True', ' (SCAN needs the response of the grid)'
+            script += f'''\n# Forces from the converged SCF result{note}
 from pyfock import DFT_Grad
-forces = DFT_Grad(dft).calculate()["forces"]
+forces = DFT_Grad(dft{response}).calculate()["forces"]
 print("Forces (Ha/Bohr):", forces)
 '''
         elif action['kind'] == 'dipole':
@@ -232,9 +279,10 @@ Utils.write_orbital_cube(mol, basis, coefficients, "MO_{orbital}_{resolution}.cu
 from pyscf import gto, dft as pyscf_dft, scf
 reference_mol = gto.M(atom="molecule.xyz", basis={s['basis_set']!r}, cart={not s['use_sao_basis']!r})
 '''
+            fit = f'.density_fit(auxbasis={s["auxbasis"]!r})' if fitted else ''
             if s['xc_functional'] == 'HF':
-                script += f'mf = scf.RHF(reference_mol).density_fit(auxbasis={s["auxbasis"]!r})\n'
+                script += f'mf = scf.RHF(reference_mol){fit}\n'
             else:
-                script += f'mf = pyscf_dft.RKS(reference_mol).density_fit(auxbasis={s["auxbasis"]!r})\nmf.xc = {action["xc"]!r}\nmf.grids.level = {s["grid_level"]}\n'
+                script += f'mf = pyscf_dft.RKS(reference_mol){fit}\nmf.xc = {action["xc"]!r}\nmf.grids.level = {s["grid_level"]}\n'
             script += f'mf.conv_tol = {s["conv_crit"]!r}\nmf.max_cycle = {s["max_iterations"]}\nprint("PySCF energy (Ha):", mf.kernel(dm0=mf.init_guess_by_1e(reference_mol)))\n'
     return script
