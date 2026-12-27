@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 os.chdir(ROOT)
 
+import numba_kernel_cache  # noqa: E402, F401  (as on every page: before anything imports numba)
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from calculation_workflow import functional_needs  # noqa: E402
