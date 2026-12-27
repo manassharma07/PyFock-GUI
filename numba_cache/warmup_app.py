@@ -20,7 +20,7 @@ os.chdir(ROOT)
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
 from calculation_workflow import functional_needs  # noqa: E402
-from dft_options import EMBEDDING_FUNCTIONALS, XC_FUNCTIONALS  # noqa: E402
+from dft_options import EMBEDDING_FUNCTIONALS, XC_FUNCTIONALS, default_auxbasis  # noqa: E402
 
 TIMEOUT = 3 * 3600
 FAILURES = []
@@ -219,7 +219,9 @@ def main():
                 for xc in ["LDA", "PBE", "R2SCAN", "B3LYP", "HF", "CAM-B3LYP", "wB97M-V"]:
                     for ao in ["SAO", "CAO"]:
                         case(f"home {molecule} {basis} {xc} {ao}",
-                             lambda m=molecule, b=basis, xc=xc, ao=ao: home(m, b, xc, ao=ao))
+                             # The Cartesian def2-universal-jkfit is linearly dependent for Ag and Cd: no fitted forces.
+                             lambda m=molecule, b=basis, xc=xc, ao=ao: home(
+                                 m, b, xc, ao=ao, forces=ao == "SAO" or default_auxbasis(xc) != "def2-universal-jkfit"))
         for molecule in ["Hydrogen Sulfide", "Benzene", "Methane"]:
             case(f"home {molecule} def2-SVP PBE", lambda m=molecule: home(m, "def2-SVP", "PBE"))
 

@@ -41,7 +41,7 @@ The Home page offers these functionals; the names are searchable in the dropdown
 - With rVV10 nonlocal correlation: rVV10, SCAN-rVV10, R2SCAN-rVV10, B97M-rV, wB97X-rV, wB97M-rV
 - Machine-learned: Skala-1.1 (needs PyTorch and, to download the model on first use, `huggingface_hub`)
 
-Functionals marked * are evaluated by LibXC and need `pylibxc` (`conda install -c conda-forge pylibxc`); all others are PyFock's own. Functionals whose library is missing are left out of the dropdown. wB97X-D and wB97X-D3 are computed without their empirical dispersion term; for wB97X-D3, switching on D3 dispersion adds it. The **XC grid evaluation** page compares PyFock's own functionals (for hybrids, their semilocal part) with LibXC point by point.
+Functionals marked * are evaluated by LibXC and need `pylibxc` (`conda install -c conda-forge pylibxc=7.0.0`; PyFock 0.2.8 cannot use HSE06, LC-wPBE and CAM-QTP01 from version 7.2); all others are PyFock's own. Functionals whose library is missing are left out of the dropdown. wB97X-D and wB97X-D3 are computed without their empirical dispersion term; for wB97X-D3, switching on D3 dispersion adds it. The **XC grid evaluation** page compares PyFock's own functionals (for hybrids, their semilocal part) with LibXC point by point.
 
 ### Visualization
 

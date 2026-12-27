@@ -9,6 +9,7 @@ import warnings
 import numpy as np
 
 import deployment
+from calculation_workflow import density_fitting, explain_singular_fit, singular_fit_hint
 from dft_options import GRID_RESPONSE_FUNCTIONALS, XC_FUNCTIONALS
 from ase.calculators.singlepoint import SinglePointCalculator
 from ase.io import write as ase_write
@@ -172,12 +173,15 @@ def run_optimization(settings, on_step=None):
         optimizer.attach(record, interval=1)
         warnings.filterwarnings("error", message=NUMERICAL_FALLBACK)  # re-adding the same filter is a no-op
         try:
-            converged = bool(optimizer.run(fmax=float(settings["fmax"]), steps=max_cycles))
+            with explain_singular_fit(settings):
+                converged = bool(optimizer.run(fmax=float(settings["fmax"]), steps=max_cycles))
         except UserWarning as exc:
             if NUMERICAL_FALLBACK not in str(exc):
                 raise
-            raise ValueError(str(exc).split(". Falling back")[0] + ". Geometry optimization here uses analytical "
-                             "forces only.") from None
+            reason = str(exc).split(". Falling back")[0].rstrip(".")
+            if "singular" in reason.lower() and density_fitting(settings):
+                raise RuntimeError(f"{reason}. {singular_fit_hint(settings)}") from None
+            raise ValueError(reason + ". Geometry optimization here uses analytical forces only.") from None
         if not frames:
             record()
         force_method = atoms.calc.pyfock_results.get("force_method_used", "unknown")

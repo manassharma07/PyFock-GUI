@@ -7,7 +7,7 @@ dependencies:
   # If you change them, rerun numba_cache/build_cache.sh on a Linux x86_64 machine.
   - python=3.12
   - pip
-  - pylibxc        # only this is installed via conda
+  - pylibxc=7.0.0  # only this is installed via conda; PyFock 0.2.8 cannot use HSE06, LC-wPBE and CAM-QTP01 from 7.2
 
   - pip:
       - streamlit

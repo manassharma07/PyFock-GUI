@@ -74,6 +74,14 @@ class OptionListTest(unittest.TestCase):
             self.assertIn("PyTorch", workflow.functional_needs("Skala-1.1"))
             self.assertIsNone(workflow.functional_needs("wB97M-V"))
 
+    @unittest.skipIf(workflow.functional_needs("HSE06"), "pylibxc is not installed")
+    def test_functionals_pyfock_cannot_read_from_this_pylibxc(self):
+        workflow._pyfock_reads_exact_exchange.cache_clear()
+        self.addCleanup(workflow._pyfock_reads_exact_exchange.cache_clear)
+        with patch("pyfock.XC.get_exact_exchange", side_effect=NotImplementedError("attenuates the exact exchange")):
+            self.assertIn("pylibxc=7.0.0", workflow.functional_needs("HSE06"))
+            self.assertIsNone(workflow.functional_needs("CAM-B3LYP"))
+
     def test_runs_saved_before_the_density_fitting_choice_still_match(self):
         old = settings(conv_crit=1e-6, max_iterations=20)
         del old["density_fitting"]
@@ -109,6 +117,15 @@ class CalculationTest(unittest.TestCase):
         self.assertLess(abs(forces.sum(axis=0)).max(), 1e-6)
         self.assertTrue(calculator_options(settings("SCAN"), ".")["grid_response"])
         self.assertNotIn("grid_response", calculator_options(settings("PBE"), "."))
+
+    def test_linearly_dependent_auxiliary_basis_is_explained(self):
+        silver = dict(xyz_content=EXAMPLE_MOLECULES["AgCl"], use_sao_basis=False)
+        with self.assertRaisesRegex(RuntimeError, "use spherical orbitals"):
+            quiet(workflow.calculate_forces, quiet(workflow.run_scf, settings("HF", **silver)))
+        with self.assertRaisesRegex(RuntimeError, "use spherical orbitals"):
+            quiet(run_optimization, settings("HF", **silver, optimizer="LBFGS", fmax=0.05, max_cycles=1))
+        with self.assertRaises(np.linalg.LinAlgError), workflow.explain_singular_fit(settings("HF", False)):
+            raise np.linalg.LinAlgError("not from the fit")
 
     def test_optimization_without_density_fitting(self):
         for xc in ("HF", "wB97X-D"):

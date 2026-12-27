@@ -1,4 +1,5 @@
 """Session-owned SCF results and optional post-SCF calculations."""
+import contextlib
 import functools
 import importlib.util
 import os
@@ -32,6 +33,17 @@ def dftd3_available():
     return importlib.util.find_spec("dftd3") is not None
 
 
+@functools.lru_cache(maxsize=None)
+def _pyfock_reads_exact_exchange(ids):
+    """Whether PyFock gets the exact exchange of these LibXC functionals from the installed pylibxc."""
+    from pyfock import XC
+    try:
+        XC.get_exact_exchange(list(ids), use_libxc=True)
+    except NotImplementedError:  # PyFock 0.2.8 takes the range-separated hybrids of pylibxc 7.2 for unsupported ones
+        return False
+    return True
+
+
 def functional_needs(functional):
     """What has to be installed before this functional can run on this machine, or None when it can."""
     if functional == "Skala-1.1":
@@ -39,14 +51,33 @@ def functional_needs(functional):
             return "PyTorch (pip install torch)"
         if not os.environ.get("SKALA_LOCAL_MODEL_PATH") and importlib.util.find_spec("huggingface_hub") is None:
             return "huggingface_hub (pip install huggingface_hub)"
-    elif isinstance(XC_FUNCTIONALS.get(functional), list) and importlib.util.find_spec("pylibxc") is None:
-        return "pylibxc (conda install -c conda-forge pylibxc)"
+    elif isinstance(XC_FUNCTIONALS.get(functional), list):
+        if importlib.util.find_spec("pylibxc") is None or not _pyfock_reads_exact_exchange(tuple(XC_FUNCTIONALS[functional])):
+            return "pylibxc 7.0 (conda install -c conda-forge pylibxc=7.0.0)"
     return None
 
 
 def density_fitting(settings):
     """Whether the settings use density fitting (RI). Settings saved before there was a choice do."""
     return bool(settings.get("density_fitting", True))
+
+
+def singular_fit_hint(settings):
+    """What to change when the auxiliary basis is linearly dependent (heavy atoms with Cartesian functions)."""
+    ways = "switch density fitting off under Advanced" if settings["use_sao_basis"] else \
+        "use spherical orbitals (SAO), or switch density fitting off under Advanced"
+    return f"The auxiliary basis {settings['auxbasis']} is probably linearly dependent for this molecule: {ways}."
+
+
+@contextlib.contextmanager
+def explain_singular_fit(settings):
+    """Add that hint to a singular-matrix error."""
+    try:
+        yield
+    except np.linalg.LinAlgError as exc:
+        if not density_fitting(settings):
+            raise
+        raise RuntimeError(f"{str(exc).rstrip('.')}. {singular_fit_hint(settings)}") from exc
 
 
 def has_pyscf_reference(functional):
@@ -101,7 +132,8 @@ def run_scf(settings, start_dmat=None):
         # Prune the grid with the usual initial guess, so the grid is that of the original SCF.
         dft.grid_pruning_use_core_guess = True
     started = time.perf_counter()
-    energy, dmat = dft.scf()
+    with explain_singular_fit(settings):
+        energy, dmat = dft.scf()
     return dict(settings=dict(settings), dft=dft, mol=mol, basis=basis,
                 energy=energy, dmat=dmat, elapsed=time.perf_counter()-started,
                 actions=[], cubes={}, forces=None, dipole=None, comparison=None, log='',
@@ -119,7 +151,8 @@ def calculate_forces(result):
     from pyfock import DFT_Grad
     # None: PyFock's default (no grid response, except for Skala)
     response = True if result['settings']['xc_functional'] in GRID_RESPONSE_FUNCTIONALS else None
-    return np.asarray(DFT_Grad(result['dft'], grid_response=response).calculate()['forces'])
+    with explain_singular_fit(result['settings']):
+        return np.asarray(DFT_Grad(result['dft'], grid_response=response).calculate()['forces'])
 
 
 def calculate_dipole(result):
