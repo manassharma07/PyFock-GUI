@@ -27,6 +27,8 @@ from datetime import datetime
 from io import StringIO
 from pathlib import Path
 
+import open_shell
+
 SCHEMA = 1                   # format version of project.json and run.json
 PROJECT_FILE = "project.json"
 RUN_FILE = "run.json"
@@ -331,6 +333,7 @@ class Project:
         """Make the next numbered run folder and its run.json (state "queued"); return the record."""
         settings = {k: v for k, v in settings.items() if k != "use_gpu"}
         method = f"{settings['xc_functional']}{'-D3' if settings.get('dispersion') else ''}"
+        state = open_shell.describe(settings)
         slug = re.sub(r"[^A-Za-z0-9_.+-]+", "-", f"{'Opt' if kind == 'optimize' else 'SCF'}_{method}_{settings['basis_set']}")
         with self._lock():
             for leftover in self.runs_dir.iterdir():  # a run that failed while being created (under this lock, no other is)
@@ -342,7 +345,7 @@ class Project:
             folder.mkdir()
             record = {
                 "schema": SCHEMA, "number": number, "id": uuid.uuid4().hex[:12], "kind": kind,
-                "title": f"{'Optimization' if kind == 'optimize' else 'SCF'} · {method}/{settings['basis_set']}",
+                "title": f"{'Optimization' if kind == 'optimize' else 'SCF'} · {method}/{settings['basis_set']}{f' · {state}' if state else ''}",
                 "formula": formula(settings["xyz_content"]), "created": now(), "state": "queued",
                 "settings": settings, "optimizer": optimizer,
                 "fingerprint": fingerprint(settings, optimizer),
@@ -419,6 +422,7 @@ def fingerprint(settings, optimizer=None):
         chosen["grid_level"] = None  # HF has no grid
     if not settings.get("density_fitting", True):  # added only then, so runs saved before the choice still match
         chosen.update(density_fitting=False, auxbasis="")
+    chosen.update(open_shell.fingerprint(settings))  # nothing for a neutral closed shell, so these also still match
     data = {"structure": structure_key(settings["xyz_content"]), "settings": chosen}
     if optimizer:
         data["optimizer"] = {"optimizer": optimizer["optimizer"], "fmax": float(optimizer["fmax"]),

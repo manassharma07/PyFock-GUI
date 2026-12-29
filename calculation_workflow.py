@@ -4,12 +4,14 @@ import functools
 import importlib.util
 import os
 from pathlib import Path
+import sys
 import tempfile
 import time
 
 import numpy as np
 
 import deployment
+import open_shell
 from dft_options import GRID_RESPONSE_FUNCTIONALS, PYSCF_XC_FUNCTIONALS, XC_FUNCTIONALS
 
 
@@ -39,7 +41,9 @@ def _pyfock_reads_exact_exchange(ids):
     from pyfock import XC
     try:
         XC.get_exact_exchange(list(ids), use_libxc=True)
-    except NotImplementedError:  # PyFock 0.2.8 takes the range-separated hybrids of pylibxc 7.2 for unsupported ones
+    except (NotImplementedError, AttributeError):
+        # PyFock 0.2.8 takes the range-separated hybrids of pylibxc 7.2 for unsupported ones; older versions, such as
+        # on a server whose update failed, do not have this function, and the page must still open there.
         return False
     return True
 
@@ -86,8 +90,17 @@ def has_pyscf_reference(functional):
 
 
 def use_gpu_for(settings):
-    """The GPU is used when it was asked for and this machine has one; otherwise the CPU."""
-    return bool(settings.get("use_gpu")) and gpu_status()[0]
+    """The GPU is used when it was asked for and this machine has one; otherwise the CPU, which also runs every
+    spin-polarized calculation (PyFock has no GPU version of them yet)."""
+    return bool(settings.get("use_gpu")) and not settings.get("spin_polarized") and gpu_status()[0]
+
+
+def cpu_reason(settings):
+    """Why a calculation for which the GPU was asked runs on the CPU here, or None when it uses the GPU."""
+    if settings.get("spin_polarized"):
+        return "PyFock runs spin-polarized calculations on the CPU for now"
+    here, reason = gpu_status()
+    return None if here else f"{reason} on this machine"
 
 
 def build_system(settings):
@@ -96,19 +109,17 @@ def build_system(settings):
     with tempfile.TemporaryDirectory() as directory:
         xyz_path = Path(directory) / 'molecule.xyz'
         xyz_path.write_text(settings['xyz_content'])
-        mol = Mol(coordfile=str(xyz_path))
+        mol = Mol(coordfile=str(xyz_path), **open_shell.mol_options(settings))
         basis = Basis(mol, {'all': Basis.load(mol=mol, basis_name=settings['basis_set'])})
     return mol, basis
 
 
 def run_scf(settings, start_dmat=None):
-    """Run the SCF. start_dmat: a converged density matrix of the same calculation to start from
-    (for forces on a saved result: the SCF then takes one or two iterations)."""
+    """Run the SCF. start_dmat: a converged density matrix of the same calculation to start from, or those of
+    both spins (for forces on a saved result: the SCF then takes one or two iterations)."""
     from pyfock import Basis, DFT
 
-    if int(sum(_atomic_numbers(settings['xyz_content']))) % 2:
-        raise ValueError('This molecule has an odd number of electrons. PyFock in this GUI runs neutral, '
-                         'closed-shell molecules only.')
+    open_shell.check(settings)
     mol, basis = build_system(settings)
     deployment.check_size(int(basis.bfs_nao))
     fitted = density_fitting(settings)
@@ -127,24 +138,21 @@ def run_scf(settings, start_dmat=None):
     dft.ncores = settings['ncores']
     dft.save_ao_values = True
     dft.sao = settings['use_sao_basis']
+    for name, value in open_shell.dft_options(settings).items():
+        setattr(dft, name, value)
     if start_dmat is not None:
-        dft.dmat = np.asarray(start_dmat, dtype=float)
+        start_dmat = np.asarray(start_dmat, dtype=float)
+        dft.dmat = tuple(start_dmat) if start_dmat.ndim == 3 else start_dmat
         # Prune the grid with the usual initial guess, so the grid is that of the original SCF.
         dft.grid_pruning_use_core_guess = True
     started = time.perf_counter()
     with explain_singular_fit(settings):
-        energy, dmat = dft.scf()
+        energy, *dmats = dft.scf()  # one density matrix, or those of the alpha and beta electrons
     return dict(settings=dict(settings), dft=dft, mol=mol, basis=basis,
-                energy=energy, dmat=dmat, elapsed=time.perf_counter()-started,
+                energy=energy, dmat=sum(dmats), dmat_spins=tuple(dmats) if len(dmats) == 2 else None, elapsed=time.perf_counter()-started,
                 actions=[], cubes={}, forces=None, dipole=None, comparison=None, log='',
                 dispersion_energy=float(getattr(dft, 'Edisp', 0.0) or 0.0),
                 ran_on_gpu=bool(on_gpu and getattr(dft, 'use_gpu', False)))
-
-
-def _atomic_numbers(xyz_text):
-    from ase.io import read
-    from io import StringIO
-    return read(StringIO(xyz_text.strip() + '\n'), format='xyz').get_atomic_numbers()
 
 
 def calculate_forces(result):
@@ -162,6 +170,7 @@ def calculate_dipole(result):
 
 
 def generate_cube(result, orbital, resolution):
+    """A cube file as text: the electron density (orbital None), the spin density (open_shell.SPIN_DENSITY) or an orbital."""
     from pyfock import Utils
     mol, basis, dft = result['mol'], result['basis'], result['dft']
     with tempfile.TemporaryDirectory() as directory:
@@ -169,12 +178,34 @@ def generate_cube(result, orbital, resolution):
         options = dict(nx=resolution, ny=resolution, nz=resolution, ncores=result['settings']['ncores'])
         if orbital is None:
             Utils.write_density_cube(mol, basis, result['dmat'], path, **options)
+        elif orbital == open_shell.SPIN_DENSITY:
+            if result.get('dmat_spins') is None:
+                raise ValueError('a closed shell has no spin density')
+            alpha, beta = result['dmat_spins']
+            Utils.write_density_cube(mol, basis, alpha - beta, path, quantity='spin density', **options)
         else:
-            coefficients = dft.mo_coefficients[:, orbital]
+            spin, index = open_shell.split(orbital)
+            coefficients = getattr(dft, 'mo_coefficients' if spin is None else f'mo_coefficients_{spin}')[:, index]
             if dft.sao:
                 coefficients = basis.cart2sph_basis().T @ coefficients
             Utils.write_orbital_cube(mol, basis, coefficients, path, **options)
         return Path(path).read_text()
+
+
+def _pyscf_spin_start(mf, mol, spin_populations):
+    """Starting densities (alpha, beta) for PySCF: its atomic densities, divided between the spins as PyFock's result is,
+    so that both programs converge to the same spin state."""
+    total = np.asarray(mf.init_guess_by_minao(mol))
+    total = total.sum(axis=0) if total.ndim == 3 else total
+    overlap = mol.intor_symmetric('int1e_ovlp')
+    alpha, beta = 0.5 * total, 0.5 * total
+    for (_, _, start, stop), moment in zip(mol.aoslice_by_atom(), spin_populations):
+        atom = np.s_[start:stop, start:stop]
+        electrons = float(np.sum(total[atom] * overlap[atom]))
+        share = float(np.clip(moment / electrons, -1.0, 1.0)) if electrons > 1e-8 else 0.0
+        alpha[atom] *= 1.0 + share
+        beta[atom] *= 1.0 - share
+    return alpha, beta
 
 
 def compare_energy(result, xc_mapping):
@@ -182,20 +213,31 @@ def compare_energy(result, xc_mapping):
     s = result['settings']
     if not has_pyscf_reference(s['xc_functional']):
         raise ValueError(f"PySCF does not have {s['xc_functional']}, so there is nothing to compare with.")
-    mol = gto.M(atom='\n'.join(s['xyz_content'].strip().splitlines()[2:]),
-                basis=s['basis_set'], cart=not s['use_sao_basis'], verbose=4)
+    ours = result['dft']
+    polarized = open_shell.is_polarized(ours)
+    # The spin state PyFock ended with; which of the two spins has more electrons makes no difference.
+    unpaired = ours.nalpha - ours.nbeta if polarized else 0
+    mol = gto.Mole()
+    mol.stdout = sys.stdout  # PySCF keeps the stream of its first import otherwise, which may be another calculation's log
+    mol.build(atom='\n'.join(s['xyz_content'].strip().splitlines()[2:]), charge=int(s.get('charge', 0)), spin=abs(unpaired),
+              basis=s['basis_set'], cart=not s['use_sao_basis'], verbose=4)
     if s['xc_functional'] == 'HF':
-        mf = scf.RHF(mol)
+        mf = scf.UHF(mol) if polarized else scf.RHF(mol)
     else:
-        mf = dft.RKS(mol)
+        mf = dft.UKS(mol) if polarized else dft.RKS(mol)
     if density_fitting(s):
         mf = mf.density_fit(auxbasis=s['auxbasis'])
     if s['xc_functional'] != 'HF':
         mf.xc = xc_mapping[s['xc_functional']]
         mf.grids.level = s['grid_level']
+    mf.level_shift = float(s.get('level_shift') or 0.0)
     mf.conv_tol = s['conv_crit']
     mf.max_cycle = s['max_iterations']
-    energy = mf.kernel(dm0=mf.init_guess_by_1e(mol))
+    if polarized:
+        start = _pyscf_spin_start(mf, mol, np.asarray(ours.atomic_spin_populations) * (-1 if unpaired < 0 else 1))
+    else:
+        start = mf.init_guess_by_1e(mol)
+    energy = mf.kernel(dm0=start)
     return dict(energy=energy, converged=mf.converged)
 
 
@@ -203,6 +245,7 @@ def build_input_script(result, use_gpu=False):
     s = result['settings']
     dispersion = s.get('dispersion')
     fitted = density_fitting(s)
+    polarized = open_shell.spin_settings(s)['spin_polarized']
     xc = XC_FUNCTIONALS.get(s['xc_functional'], s['xc_functional'])
     extra = ''
     if dispersion:
@@ -218,6 +261,33 @@ auxbasis = None'''
     xc_note = '' if isinstance(xc, str) else (
         f'\n# {s["xc_functional"]} is given by its LibXC ID{"s" if len(xc) > 1 else ""}; PyFock evaluates it with pylibxc '
         '(conda install -c conda-forge pylibxc).')
+
+    mol_options = open_shell.mol_options(s)
+    mol_arguments = ''.join(f', {name}={value!r}' for name, value in mol_options.items())
+    mol_note = '' if not mol_options else ' Its charge and its spin state (multiplicity 2S+1) belong to it.'
+    spin_notes = {
+        'spin_polarized': 'Separate alpha and beta orbitals' + (
+            ' also for this singlet' if s.get('multiplicity') == 1 else '; without a multiplicity, the SCF finds the number of unpaired electrons'),
+        'atomic_moments': 'Unpaired electrons of every atom in the starting density (negative: beta spin)',
+        'level_shift': 'Raises the empty orbitals (Ha) while the SCF iterates; the converged energy does not contain it',
+        'damping': 'Fraction of the previous density that is kept in the first iterations',
+    }
+    dft_lines = ''.join(f'# {spin_notes[name]}\ndft.{name} = {value!r}\n' for name, value in open_shell.dft_options(s).items())
+    if polarized:
+        scf_lines = '''# Run the spin-polarized SCF: total energy and the density matrices of the alpha and beta electrons.
+energy, dmat_alpha, dmat_beta = dft.scf()
+dmat = dmat_alpha + dmat_beta
+print("Total energy (Ha):", energy)
+print("Multiplicity:", abs(dft.nalpha - dft.nbeta) + 1, "with", dft.nalpha, "alpha and", dft.nbeta, "beta electrons")
+print("<S^2>:", dft.S2)
+print("Mulliken charges:", dft.atomic_charges)
+print("Mulliken spin populations:", dft.atomic_spin_populations)
+'''
+    else:
+        scf_lines = '''# Run SCF to obtain the total energy and density matrix.
+energy, dmat = dft.scf()
+print("Total energy (Ha):", energy)
+'''
 
     xyz_text = s['xyz_content'].strip().replace('\\', '\\\\').replace('"', '\\"')
     script = f'''# PyFock calculation generated by PyFock GUI
@@ -244,8 +314,8 @@ xyz_content = """
 with open("molecule.xyz", "w") as handle:
     handle.write(xyz_content)
 
-# Create the molecule from the XYZ coordinates.
-mol = Mol(coordfile="molecule.xyz")
+# Create the molecule from the XYZ coordinates.{mol_note}
+mol = Mol(coordfile="molecule.xyz"{mol_arguments})
 # Load the orbital basis for all atoms; it represents the molecular orbitals.
 basis = Basis(mol, {{"all": Basis.load(mol=mol, basis_name={s['basis_set']!r})}})
 
@@ -260,11 +330,8 @@ dft.max_itr = {s['max_iterations']}
 dft.ncores = ncores
 dft.sao = {s['use_sao_basis']!r}
 dft.save_ao_values = True
-
-# Run SCF to obtain the total energy and density matrix.
-energy, dmat = dft.scf()
-print("Total energy (Ha):", energy)
-'''
+{dft_lines}
+{scf_lines}'''
     if dispersion:
         script = script.replace('dft.save_ao_values = True\n', f'''dft.save_ao_values = True
 # DFT-D3 dispersion (needs: pip install dftd3), added to the energy after the SCF
@@ -273,11 +340,10 @@ dft.dispersion_atm = {bool(dispersion["atm"])!r}
 ''', 1)
         script += 'print("D3 dispersion energy (Ha):", dft.Edisp)\n'
     if use_gpu:
-        script = script.replace('from pyfock import Basis, Mol, DFT\n', '''from pyfock import Basis, Mol, DFT
-
-# use_gpu=True runs the SCF on an NVIDIA GPU and needs CuPy (e.g. pip install cupy-cuda12x).
+        gpu_note = '''# use_gpu=True runs the SCF on an NVIDIA GPU and needs CuPy (e.g. pip install cupy-cuda12x).
 # Without CuPy or a GPU, PyFock prints a note and runs on the CPU; dft.use_gpu tells what ran.
-''', 1)
+''' + ('# Spin-polarized calculations run on the CPU in any case for now (PyFock 0.2.9).\n' if polarized else '')
+        script = script.replace('from pyfock import Basis, Mol, DFT\n', f'from pyfock import Basis, Mol, DFT\n\n{gpu_note}', 1)
         script += 'print("Ran on the GPU:", dft.use_gpu)\n'
     for action in result['actions']:
         if action['kind'] == 'forces':
@@ -301,21 +367,48 @@ print("Dipole (Debye):", dipole * 2.541746473)
             script += '\nfrom pyfock import Utils\n'
             if orbital is None:
                 script += f'Utils.write_density_cube(mol, basis, dmat, "density_{resolution}.cube", nx={resolution}, ny={resolution}, nz={resolution}, ncores=dft.ncores)\n'
+            elif orbital == open_shell.SPIN_DENSITY:
+                script += f'''# Spin density: alpha minus beta electrons
+Utils.write_density_cube(mol, basis, dmat_alpha - dmat_beta, "{open_shell.cube_filename(orbital, resolution)}",
+                         nx={resolution}, ny={resolution}, nz={resolution}, ncores=dft.ncores, quantity="spin density")
+'''
             else:
-                script += f'''coefficients = dft.mo_coefficients[:, {orbital}]
+                spin, index = open_shell.split(orbital)
+                script += f'''coefficients = dft.mo_coefficients{'' if spin is None else '_' + spin}[:, {index}]
 if dft.sao:
     coefficients = basis.cart2sph_basis().T @ coefficients
-Utils.write_orbital_cube(mol, basis, coefficients, "MO_{orbital}_{resolution}.cube", nx={resolution}, ny={resolution}, nz={resolution}, ncores=dft.ncores)
+Utils.write_orbital_cube(mol, basis, coefficients, "{open_shell.cube_filename(orbital, resolution)}", nx={resolution}, ny={resolution}, nz={resolution}, ncores=dft.ncores)
 '''
         elif action['kind'] == 'comparison':
-            script += f'''\n# Optional PySCF energy reference (core initial guess)
-from pyscf import gto, dft as pyscf_dft, scf
-reference_mol = gto.M(atom="molecule.xyz", basis={s['basis_set']!r}, cart={not s['use_sao_basis']!r})
-'''
             fit = f'.density_fit(auxbasis={s["auxbasis"]!r})' if fitted else ''
-            if s['xc_functional'] == 'HF':
-                script += f'mf = scf.RHF(reference_mol){fit}\n'
+            guess = 'PyFock\'s spin populations as the start' if polarized else 'core initial guess'
+            method = ('scf.UHF' if polarized else 'scf.RHF') if s['xc_functional'] == 'HF' else ('pyscf_dft.UKS' if polarized else 'pyscf_dft.RKS')
+            charge = f', charge={s["charge"]}' if s.get('charge') else ''
+            spin = ', spin=abs(dft.nalpha - dft.nbeta)' if polarized else ''
+            script += f'''\n# Optional PySCF energy reference ({guess})
+from pyscf import gto, dft as pyscf_dft, scf
+reference_mol = gto.M(atom="molecule.xyz", basis={s['basis_set']!r}, cart={not s['use_sao_basis']!r}{charge}{spin})
+mf = {method}(reference_mol){fit}
+'''
+            if s['xc_functional'] != 'HF':
+                script += f'mf.xc = {action["xc"]!r}\nmf.grids.level = {s["grid_level"]}\n'
+            if s.get('level_shift'):
+                script += f'mf.level_shift = {float(s["level_shift"])!r}\n'
+            script += f'mf.conv_tol = {s["conv_crit"]!r}\nmf.max_cycle = {s["max_iterations"]}\n'
+            if polarized:
+                script += '''# Atomic densities, divided between the spins as in PyFock's result, lead PySCF to the same spin state.
+start = mf.init_guess_by_minao(reference_mol)
+start = start.sum(axis=0) if start.ndim == 3 else start
+overlap = reference_mol.intor_symmetric("int1e_ovlp")
+start_alpha, start_beta = start / 2, start / 2
+majority = 1 if dft.nalpha >= dft.nbeta else -1
+for (_, _, first, last), moment in zip(reference_mol.aoslice_by_atom(), dft.atomic_spin_populations):
+    share = majority * moment / (start[first:last, first:last] * overlap[first:last, first:last]).sum()
+    share = max(-1.0, min(1.0, share))
+    start_alpha[first:last, first:last] *= 1 + share
+    start_beta[first:last, first:last] *= 1 - share
+print("PySCF energy (Ha):", mf.kernel(dm0=(start_alpha, start_beta)))
+'''
             else:
-                script += f'mf = pyscf_dft.RKS(reference_mol){fit}\nmf.xc = {action["xc"]!r}\nmf.grids.level = {s["grid_level"]}\n'
-            script += f'mf.conv_tol = {s["conv_crit"]!r}\nmf.max_cycle = {s["max_iterations"]}\nprint("PySCF energy (Ha):", mf.kernel(dm0=mf.init_guess_by_1e(reference_mol)))\n'
+                script += 'print("PySCF energy (Ha):", mf.kernel(dm0=mf.init_guess_by_1e(reference_mol)))\n'
     return script

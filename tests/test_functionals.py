@@ -81,6 +81,9 @@ class OptionListTest(unittest.TestCase):
         with patch("pyfock.XC.get_exact_exchange", side_effect=NotImplementedError("attenuates the exact exchange")):
             self.assertIn("pylibxc=7.0.0", workflow.functional_needs("HSE06"))
             self.assertIsNone(workflow.functional_needs("CAM-B3LYP"))
+        workflow._pyfock_reads_exact_exchange.cache_clear()
+        with patch("pyfock.XC.get_exact_exchange", side_effect=AttributeError("PyFock before 0.2.8")):
+            self.assertIsNotNone(workflow.functional_needs("HSE06"))
 
     def test_runs_saved_before_the_density_fitting_choice_still_match(self):
         old = settings(conv_crit=1e-6, max_iterations=20)

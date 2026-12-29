@@ -24,6 +24,7 @@ import streamlit as st
 
 import deployment
 import jobs
+import open_shell
 import projects
 
 VIEWABLE = {".xyz", ".extxyz", ".cube"}
@@ -368,7 +369,7 @@ def saved_result(run):
     components = record.get("energy_components_Ha", {})
     dft = SimpleNamespace(
         converged=record["converged"], niter=record["iterations"], sao=record.get("sao", True),
-        mo_energies=np.asarray(record["mo_energies_Ha"], dtype=float), mo_occupations=np.asarray(record["mo_occupations"], dtype=float),
+        **vars(open_shell.from_record(record)),  # orbitals, and what a spin-polarized run knows about its spin
         scf_energies=record["scf_energies_Ha"], Kinetic_energy=components.get("kinetic"), Nuc_energy=components.get("nuclear_electron"),
         J_energy=components.get("coulomb"), XC_energy=components.get("exchange_correlation"),
         Nuclear_repulsion_energy=components.get("nuclear_repulsion"), Exx_energy=components.get("exact_exchange", 0.0),
@@ -441,6 +442,8 @@ def missing_tasks(record, tasks):
     for task in tasks:
         kind = task["kind"]
         if kind == "cube":
+            if task.get("orbital") == open_shell.SPIN_DENSITY and not record.get("spin"):
+                continue  # a closed shell has none
             if (task.get("orbital"), int(task["resolution"])) not in have:
                 missing.append(task)
         elif kind == "homo_lumo":
@@ -468,7 +471,8 @@ def _task_names(tasks):
     out = []
     for task in tasks:
         if task["kind"] == "cube":
-            out.append("density" if task.get("orbital") is None else f"MO {task['orbital']}")
+            orbital = task.get("orbital")
+            out.append({None: "density", open_shell.SPIN_DENSITY: "spin density"}.get(orbital) or open_shell.subject_name(orbital))
         else:
             out.append(names.get(task["kind"], task["kind"]))
     return out
@@ -564,8 +568,11 @@ def progress_panel(current):
             if job.get("kind") == "optimize" and job.get("state") == "done":
                 opt = projects.read_json(Path(path) / "optimization" / "optimization.json") or {}
                 if opt.get("final_xyz"):
-                    st.session_state.lm_apply_structure = (opt["final_xyz"], "The geometry optimization finished; the optimized "
-                                                           "structure is now the molecule. Step through the path with the buttons on the view.")
+                    # With the spin state that was asked for: the SCF at the optimized structure ran with it.
+                    st.session_state.lm_apply_structure = {
+                        "xyz": opt["final_xyz"], "settings": opt.get("settings") or {},
+                        "notice": "The geometry optimization finished; the optimized structure is now the molecule. "
+                                  "Step through the path with the buttons on the view."}
         st.rerun()
     if not active:
         return
@@ -614,7 +621,8 @@ def view_file(path):
         if suffix == ".cube":
             text = read_text(path)
             signed = not path.name.startswith("density")
-            iso = st.slider("Isovalue", 0.001, 0.2, 0.05 if signed else 0.02, step=0.001, format="%.3f", key=f"lm_iso_{path}")
+            spin = path.name.startswith("spin_density")
+            iso = st.slider("Isovalue", 0.001, 0.2, mol_viewer.SPIN_DENSITY_ISO if spin else 0.05 if signed else 0.02, step=0.001, format="%.3f", key=f"lm_iso_{path}")
             mol_viewer.show(mol_viewer.cube_html(text, iso, signed=signed), height=520)
         else:
             from ase.io import read
@@ -686,6 +694,8 @@ def load_run(run):
         "ds_basis": settings["basis_set"], "ds_ao": "SAO" if settings["use_sao_basis"] else "CAO", "ds_aux": settings["auxbasis"],
         "ds_grid": int(settings["grid_level"]), "ds_guess": settings["initial_guess"], "ds_conv": float(settings["conv_crit"]),
         "ds_maxit": int(settings["max_iterations"]), "ds_d3": bool(dispersion), "ds_df": bool(settings.get("density_fitting", True)),
+        "ds_level_shift": float(settings.get("level_shift") or 0.0), "ds_damping": float(settings.get("damping") or 0.0),
+        **{f"ds_{field}_custom": value for field, value in open_shell.fields(settings).items()},
     }
     if dispersion:
         values.update(ds_d3_damping=dispersion["version"], ds_d3_atm=bool(dispersion["atm"]))
@@ -707,7 +717,9 @@ def runs_table(runs, ha_to_kcal):
         dispersion = s.get("dispersion")
         rows.append({
             "Run": run.get("number"), "Task": "Optimization" if run.get("kind") == "optimize" else "SCF",
-            "State": run.get("state"), "Molecule": run.get("formula"), "Functional": s.get("xc_functional"),
+            "State": run.get("state"), "Molecule": run.get("formula"), "Charge": s.get("charge", 0),
+            # The one the SCF ended with, or the one asked for while there is no result yet.
+            "Mult.": info.get("multiplicity", s.get("multiplicity", 1)), "Functional": s.get("xc_functional"),
             "D3": "–" if not dispersion else ("BJ" if dispersion.get("version") == "d3bj" else "zero"),
             "Basis": s.get("basis_set"), "AO": "SAO" if s.get("use_sao_basis") else "CAO",
             "Grid": "–" if s.get("xc_functional") == "HF" else s.get("grid_level"),

@@ -39,6 +39,7 @@ EDITABLE_ELEMENTS = range(1, 55)  # H to Xe: what the basis sets offered by the 
 ARROW_COLOR = "#e45756"
 POSITIVE_LOBE_COLOR = "#e45756"
 NEGATIVE_LOBE_COLOR = "#4c78a8"
+SPIN_DENSITY_ISO = 0.01  # a spin density is much smaller than an orbital or the density
 
 
 def _hex(rgb):
@@ -197,7 +198,8 @@ def scene_payload(atoms, style="ball-stick", layers=(), surfaces=(), isovalue=0.
               (dicts: pos in Å, text; color, size in px) and visible. With frames, a layer may
               instead give "frames": one {arrows, labels} per frame.
     surfaces: dicts with name, cube_text and signed (True draws the -isovalue lobe too). They
-              belong to the home frame and are shown only there.
+              belong to the home frame and are shown only there. They share one isovalue, except
+              those with an isovalue of their own (a spin density), which share another one.
     active_surface: index of the surface shown first (-1 for none).
     frames:   trajectory frames, dicts with positions ((n, 3) Å, same atoms as `atoms`) and an
               optional label; frame is the one shown first, home_frame the one `atoms`, the
@@ -223,6 +225,8 @@ def scene_payload(atoms, style="ball-stick", layers=(), surfaces=(), isovalue=0.
         grid = dict(_grid_data(surface["cube_text"]))
         grid["name"] = str(surface.get("name", f"Surface {len(grids) + 1}"))
         grid["signed"] = bool(surface.get("signed", True))
+        if surface.get("isovalue"):
+            grid["iso"] = abs(float(surface["isovalue"]))
         grids.append(grid)
     payload = {
         "style": style,

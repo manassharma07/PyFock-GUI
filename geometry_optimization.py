@@ -8,7 +8,9 @@ import warnings
 
 import numpy as np
 
+import calculation_workflow
 import deployment
+import open_shell
 from calculation_workflow import density_fitting, explain_singular_fit, singular_fit_hint
 from dft_options import GRID_RESPONSE_FUNCTIONALS, XC_FUNCTIONALS
 from ase.calculators.singlepoint import SinglePointCalculator
@@ -99,6 +101,8 @@ def calculator_options(settings, directory):
         "basis": settings["basis_set"],
         "auxbasis": (settings["auxbasis"].strip() or None) if fitted else None,
         "charge": 0,
+        **open_shell.mol_options(settings),
+        **open_shell.dft_options(settings),
         "ncores": int(settings["ncores"]),
         "DF": fitted,
         "save_ao_values": True,
@@ -123,12 +127,26 @@ def calculator_options(settings, directory):
     return options
 
 
+def starting_multiplicity(settings):
+    """The multiplicity that the SCF finds for the starting structure when none was given.
+
+    It then holds for the whole path: a moment found anew at every step could change between two
+    steps, and the energy would jump.
+    """
+    result = calculation_workflow.run_scf(settings)
+    if not result["dft"].converged:
+        raise ValueError("The SCF of the starting structure did not converge, so its multiplicity is not known. "
+                         f"{open_shell.convergence_hint()} You can also choose the multiplicity yourself.")
+    return open_shell.found_multiplicity(result["dft"])
+
+
 def run_optimization(settings, on_step=None):
     """Relax settings["xyz_content"] with PyFock energies and forces and an ASE optimizer.
 
     settings: the SCF settings of the Home page plus optimizer, fmax (eV/Å), max_cycles and
     use_gpu (only honoured when the caller found a GPU). on_step(records) is called after every
-    optimization cycle with the list of rows recorded so far.
+    optimization cycle with the list of rows recorded so far. "multiplicity" of the outcome is the
+    one of every step: the chosen one, or the one the SCF found for the starting structure.
     """
     from ase.io import read
     from pyfock import Basis, Mol, PyFockCalculator
@@ -138,19 +156,19 @@ def run_optimization(settings, on_step=None):
     if settings.get("density_fitting", True) and not settings["auxbasis"].strip():
         raise ValueError("Please provide an auxiliary basis, or switch density fitting off.")
     start = read(StringIO(settings["xyz_content"].strip() + "\n"), format="xyz")
-    if int(np.sum(start.numbers)) % 2:
-        raise ValueError("This molecule has an odd number of electrons. PyFock in this GUI runs neutral, "
-                         "closed-shell molecules only.")
+    open_shell.check(settings)
     max_cycles = int(settings["max_cycles"])
     started_at = time.perf_counter()
     with tempfile.TemporaryDirectory(prefix="pyfock_geometry_opt_") as run_dir:
         run_path = Path(run_dir)
         input_path = run_path / "molecule.xyz"
         input_path.write_text(settings["xyz_content"].strip() + "\n", encoding="utf-8")
-        mol = Mol(coordfile=str(input_path), charge=0)
+        mol = Mol(coordfile=str(input_path), **open_shell.mol_options(settings))
         basis = Basis(mol, {"all": Basis.load(mol=mol, basis_name=settings["basis_set"])})
         basis_functions = int(basis.bfs_nao)
         deployment.check_size(basis_functions)
+        if open_shell.spin_settings(settings)["multiplicity"] is None:
+            settings = open_shell.with_multiplicity(settings, starting_multiplicity(settings))
 
         atoms = start.copy()
         atoms.calc = PyFockCalculator(**calculator_options(settings, run_path / "calculation"))
@@ -182,6 +200,10 @@ def run_optimization(settings, on_step=None):
             if "singular" in reason.lower() and density_fitting(settings):
                 raise RuntimeError(f"{reason}. {singular_fit_hint(settings)}") from None
             raise ValueError(reason + ". Geometry optimization here uses analytical forces only.") from None
+        except RuntimeError as exc:
+            if "did not converge" not in str(exc):
+                raise
+            raise RuntimeError(f"The SCF of cycle {len(frames)} did not converge. {open_shell.convergence_hint()}") from exc
         if not frames:
             record()
         force_method = atoms.calc.pyfock_results.get("force_method_used", "unknown")
@@ -191,6 +213,7 @@ def run_optimization(settings, on_step=None):
         "converged": converged,
         "elapsed": time.perf_counter() - started_at,
         "force_method": force_method,
+        "multiplicity": open_shell.spin_settings(settings)["multiplicity"],
         "frames": [{"positions": frame.get_positions().copy(), "energy_ev": float(frame.get_potential_energy()),
                     "forces_ev": np.asarray(frame.get_forces(), dtype=float).copy()} for frame in frames],
         "symbols": final.get_chemical_symbols(),
@@ -219,8 +242,11 @@ def build_reproduction_script(
     dispersion=None,
     use_gpu=False,
     density_fitting=True,
+    spin=None,
 ):
-    """Build a standalone PyFock + ASE script matching the page settings."""
+    """Build a standalone PyFock + ASE script matching the page settings.
+
+    spin: a dict with the charge and spin state (open_shell.DEFAULTS), such as the page's settings."""
     if optimizer_name not in OPTIMIZERS:
         raise ValueError("Unsupported optimizer: %s" % optimizer_name)
 
@@ -240,11 +266,28 @@ def build_reproduction_script(
         )
     if functional in GRID_RESPONSE_FUNCTIONALS:
         extra_options += "    # SCAN needs forces that include the response of the integration grid\n    grid_response=True,\n"
+    spin_state = open_shell.spin_settings(spin or {})
+    polarized = spin_state["spin_polarized"]
+    options = {**open_shell.mol_options(dict(spin_state, xyz_content=xyz_content)), **open_shell.dft_options(spin_state)}
+    charge = options.pop("charge", 0)
+    if polarized and spin_state["multiplicity"] is None:
+        extra_options += (
+            "    # Without a multiplicity, the SCF of every step finds the number of unpaired electrons. Add the one it\n"
+            "    # finds first (multiplicity=...), so that it does not change along the path.\n"
+        )
+    elif polarized:
+        extra_options += "    # Spin state: multiplicity 2S+1; the alpha and beta electrons have orbitals of their own\n"
+    extra_options += "".join(f"    {name}={value!r},\n" for name, value in options.items())
     if use_gpu:
         extra_options += (
             "    # Run every SCF and gradient on an NVIDIA GPU (needs CuPy, e.g. pip install cupy-cuda12x)\n"
             "    use_gpu=True,\n"
         )
+        if polarized:
+            extra_options += "    # (spin-polarized calculations run on the CPU in any case for now, PyFock 0.2.9)\n"
+    spin_lines = '''print("Unpaired electrons:", atoms.get_magnetic_moment())
+print("Mulliken spin populations:", atoms.get_magnetic_moments())
+''' if polarized else ""
     return f'''# PyFock geometry optimization generated by PyFock GUI
 import os
 
@@ -270,15 +313,15 @@ xyz_content = """
 with open("molecule.xyz", "w", encoding="utf-8") as handle:
     handle.write(xyz_content)
 
-# Create the ASE molecule from the XYZ coordinates.
-atoms = read("molecule.xyz")
+# Create the ASE molecule from the XYZ coordinates (plain XYZ: the title line is only a title).
+atoms = read("molecule.xyz", format="xyz")
 
 # Attach PyFock with the orbital basis, {auxbasis_note},
 # functional, native grid level, and initial guess used for each SCF calculation.
 atoms.calc = PyFockCalculator(
     functional={xc!r},{functional_comment}
     basis={basis_set!r},
-{auxbasis_line}    charge=0,
+{auxbasis_line}    charge={charge},
     ncores=ncores,
     DF={bool(density_fitting)!r},
     save_ao_values=True,
@@ -312,4 +355,4 @@ print("Final energy (eV):", atoms.get_potential_energy())
 print("Final maximum force (eV/Angstrom):", max(
     (force**2).sum()**0.5 for force in atoms.get_forces()
 ))
-'''
+{spin_lines}'''

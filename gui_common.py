@@ -201,6 +201,7 @@ def render_sidebar():
     st.sidebar.markdown(
         """
 * Run DFT in your browser
+* Radicals, triplets and ions, with their spin density
 * Optimize geometries and replay the trajectory
 * Import molecules from PubChem, edit them in 3D
 * D3 dispersion, GPU-ready input scripts

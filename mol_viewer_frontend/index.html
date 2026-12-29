@@ -134,7 +134,7 @@ function save() {
   saveTimer = setTimeout(function () {
     var vis = {}; layers.forEach(function (l) { vis[l.id] = l.visible; });
     try { sessionStorage.setItem(storeKey, JSON.stringify({ R: R, zoom: zoom, pan: pan, style: state.style, atomLabels: state.atomLabels,
-      layers: vis, active: state.active, iso: state.iso, opacity: state.opacity, focus: D.focus, frame: state.frame })); } catch (err) {}
+      layers: vis, active: state.active, iso: state.iso, ownIso: state.ownIso, opacity: state.opacity, focus: D.focus, frame: state.frame })); } catch (err) {}
   }, 250);
 }
 
@@ -283,12 +283,14 @@ function isosurface(g, V, iso, sign, col) {
   return m;
 }
 function surfaceShown() { return state.active >= 0 && state.active < grids.length && (!frames || state.frame === home); }
+// Surfaces share state.iso; those that came with an isovalue of their own share state.ownIso.
+function isovalue() { var g = grids[state.active]; return g && g.iso ? state.ownIso || g.iso : state.iso; }
 function surfaceMeshes() {
   if (!surfaceShown()) return [];
   var g = grids[state.active];
   if (!gridValues[state.active]) gridValues[state.active] = floats(g.data);
-  var V = gridValues[state.active], out = [isosurface(g, V, state.iso, 1, POS)];
-  if (g.signed) out.push(isosurface(g, V, state.iso, -1, NEG));
+  var V = gridValues[state.active], iso = isovalue(), out = [isosurface(g, V, iso, 1, POS)];
+  if (g.signed) out.push(isosurface(g, V, iso, -1, NEG));
   return out;
 }
 
@@ -747,7 +749,7 @@ function stopBubbling(bar) {
   bar.setAttribute("data-stop", "1");
   ["pointerdown", "dblclick", "wheel"].forEach(function (ev) { bar.addEventListener(ev, function (e) { e.stopPropagation(); }, { passive: true }); });
 }
-var spinBtn = null, isoBox = null, opBox = null, isoText = null, undoBtn = null, playBtn = null, frameRange = null, frameInfo = null;
+var spinBtn = null, isoBox = null, opBox = null, isoText = null, isoRange = null, undoBtn = null, playBtn = null, frameRange = null, frameInfo = null;
 function syncToolbar() {
   if (!D || !D.toolbar) return;
   [].forEach.call(tb.querySelectorAll("[data-layer]"), function (b) {
@@ -759,7 +761,11 @@ function syncToolbar() {
   if (undoBtn) undoBtn.classList.toggle("hide", !undoStack.length);
   surfBar.classList.toggle("hide", !grids.length || (frames && state.frame !== home));
   if (isoBox) { isoBox.classList.toggle("hide", state.active < 0); opBox.classList.toggle("hide", state.active < 0); }
-  if (isoText) isoText.textContent = state.iso >= 0.01 ? state.iso.toFixed(3).replace(/0+$/, "").replace(/\.$/, "") : state.iso.toPrecision(2);
+  if (isoText) {
+    var iso = isovalue();
+    isoText.textContent = iso >= 0.01 ? iso.toFixed(3).replace(/0+$/, "").replace(/\.$/, "") : iso.toPrecision(2);
+    isoRange.value = String(Math.log10(iso));
+  }
 }
 function syncFrames() {
   if (!frames || !playBtn) return;
@@ -828,9 +834,14 @@ function buildToolbar() {
     surfBar.appendChild(surf);
     isoBox = make("label", "rng", "", "Isovalue (logarithmic slider)");
     isoBox.appendChild(document.createTextNode("iso"));
-    var iso = make("input"); iso.type = "range"; iso.min = "-3"; iso.max = "0"; iso.step = "0.01"; iso.value = String(Math.log10(state.iso));
-    isoText = make("b"); isoBox.appendChild(iso); isoBox.appendChild(isoText);
-    iso.addEventListener("input", function () { state.iso = Math.pow(10, parseFloat(iso.value)); syncToolbar(); scheduleSurfaces(); save(); });
+    isoRange = make("input"); isoRange.type = "range"; isoRange.min = "-3"; isoRange.max = "0"; isoRange.step = "0.01";
+    isoRange.value = String(Math.log10(isovalue()));
+    isoText = make("b"); isoBox.appendChild(isoRange); isoBox.appendChild(isoText);
+    isoRange.addEventListener("input", function () {
+      var value = Math.pow(10, parseFloat(isoRange.value)), g = grids[state.active];
+      if (g && g.iso) state.ownIso = value; else state.iso = value;
+      syncToolbar(); scheduleSurfaces(); save();
+    });
     surfBar.appendChild(isoBox);
     opBox = make("label", "rng", "", "Surface opacity");
     opBox.appendChild(document.createTextNode("opacity"));
@@ -905,13 +916,13 @@ function load(data) {
   POS = rgb((D.colors || {}).pos || "#e45756"); NEG = rgb((D.colors || {}).neg || "#4c78a8");
   var st = { style: STYLES[D.style] ? D.style : "ball-stick", atomLabels: !!D.atomLabels,
              active: grids.length && D.active >= 0 && D.active < grids.length ? D.active : -1,
-             iso: D.iso || 0.05, opacity: D.opacity === undefined ? 0.9 : D.opacity, spin: false,
+             iso: D.iso || 0.05, ownIso: null, opacity: D.opacity === undefined ? 0.9 : D.opacity, spin: false,
              frame: frames ? clampInt(D.frame === null || D.frame === undefined ? home : D.frame, 0, frames.length - 1) : 0, sel: [] };
   storeKey = D.key ? "pyfock-viewer:" + D.key : null;
   var saved = null;
   try { saved = storeKey ? JSON.parse(sessionStorage.getItem(storeKey) || "null") : null; } catch (err) { saved = null; }
   if ((sameScene || echo) && prevState) {  // the same structure: keep what the user set up
-    st.style = prevState.style; st.atomLabels = prevState.atomLabels; st.iso = prevState.iso; st.opacity = prevState.opacity;
+    st.style = prevState.style; st.atomLabels = prevState.atomLabels; st.iso = prevState.iso; st.ownIso = prevState.ownIso; st.opacity = prevState.opacity;
     st.spin = prevState.spin;
     if (prev && D.focus === prev.focus && prevState.active < grids.length) st.active = prevState.active;
     layers.forEach(function (l) { if (l.id in prevVis) l.visible = prevVis[l.id]; });
@@ -924,6 +935,7 @@ function load(data) {
     st.atomLabels = !!saved.atomLabels;
     layers.forEach(function (l) { if (saved.layers && l.id in saved.layers) l.visible = !!saved.layers[l.id]; });
     if (saved.iso > 0) st.iso = saved.iso;
+    if (saved.ownIso > 0) st.ownIso = saved.ownIso;
     if (saved.opacity > 0) st.opacity = saved.opacity;
     if (saved.focus === D.focus && saved.active < grids.length) st.active = saved.active;
     // The frame is not restored: a fresh scene opens where the page asks (the optimized structure).

@@ -5,8 +5,10 @@ it exists, so the GUI can show progress, and a run that is stopped halfway keeps
 
     structure.xyz, input.py          at the start (input.py is rewritten with each new property)
     output.txt                       PyFock's output, line by line as it is printed
-    results.json                     energies, orbitals, convergence, forces, dipole, PySCF check
-    density_matrix.npy, mo_coefficients.npy, orbital_energies.csv (and density_matrix.csv if small)
+    results.json                     energies, orbitals, spin state, convergence, forces, dipole, PySCF check
+    density_matrix.npy, mo_coefficients.npy, orbital_energies.csv (and density_matrix.csv if small;
+                                     of a spin-polarized run, the arrays hold the alpha and the beta part)
+    atomic_populations.csv           Mulliken charges and spin populations of a spin-polarized run
     forces.csv, cubes/*.cube         properties, each as soon as it is computed
     optimization/                    for a geometry optimization: progress.json after every cycle,
                                      then the structures, trajectory, logs and optimization.json
@@ -28,9 +30,9 @@ import numpy as np
 
 import calculation_workflow
 import jobs
+import open_shell
 import projects
 
-HA_TO_EV = 27.211386245988
 AU_TO_DEBYE = 2.541746473
 DENSITY_CSV_LIMIT = 400  # the density matrix is also written as CSV up to this many basis functions
 
@@ -53,27 +55,6 @@ def capture(path, heading=None):
             yield handle
 
 
-def frontier(occupations, energies):
-    occupied = np.where(np.asarray(occupations) > 1e-8)[0]
-    if 0 < len(occupied) < len(energies):
-        return int(occupied[-1]), int(occupied[-1]) + 1
-    return None, None
-
-
-def orbital_label(index, homo, lumo):
-    if homo is None:
-        return ""
-    if index == homo:
-        return "HOMO"
-    if index == lumo:
-        return "LUMO"
-    return f"HOMO-{homo - index}" if index < homo else f"LUMO+{index - lumo}"
-
-
-def cube_filename(orbital, resolution):
-    return f"density_{resolution}.cube" if orbital is None else f"MO_{orbital}_{resolution}.cube"
-
-
 def _number(value):
     return None if value is None else float(value)
 
@@ -82,9 +63,8 @@ def _number(value):
 def scf_record(result):
     """Everything about an SCF that the GUI shows, as plain JSON (results.json)."""
     dft = result["dft"]
-    energies = np.asarray(dft.mo_energies, dtype=float)
-    occupations = np.asarray(dft.mo_occupations, dtype=float)
-    homo, lumo = frontier(occupations, energies)
+    spin = open_shell.record(dft)  # None for a closed shell; otherwise it holds the orbitals of both spins
+    homo, lumo = open_shell.frontier(dft)
     settings = result["settings"]
     return {
         "settings": settings,
@@ -101,7 +81,9 @@ def scf_record(result):
             "nonlocal_correlation": _number(getattr(dft, "NLC_energy", None) or 0.0),
         },
         "homo_index": homo, "lumo_index": lumo,
-        "mo_energies_Ha": energies.tolist(), "mo_occupations": occupations.tolist(),
+        "mo_energies_Ha": None if spin else np.asarray(dft.mo_energies, dtype=float).tolist(),
+        "mo_occupations": None if spin else np.asarray(dft.mo_occupations, dtype=float).tolist(),
+        "spin": spin,
         "scf_energies_Ha": np.asarray(dft.scf_energies, dtype=float).tolist(),
         "forces_Ha_per_Bohr": None, "dipole_au": None, "pyscf_reference": None,
         "actions": [], "cubes": [], "errors": [],
@@ -110,14 +92,16 @@ def scf_record(result):
 
 def summary(record):
     """The few numbers the project's run list shows (kept in run.json)."""
-    energies = record["mo_energies_Ha"]
-    homo, lumo = record["homo_index"], record["lumo_index"]
+    spin = record.get("spin")
     info = {
         "energy_Ha": record["total_energy_Ha"], "converged": record["converged"], "iterations": record["iterations"],
         "wall_time_s": record["wall_time_s"], "device": "GPU" if record["ran_on_gpu"] else "CPU",
         "basis_functions": record["basis_functions"],
-        "gap_eV": None if homo is None else (energies[lumo] - energies[homo]) * HA_TO_EV,
+        "gap_eV": open_shell.gap(open_shell.from_record(record)),
+        "multiplicity": spin["multiplicity"] if spin else 1,
     }
+    if spin:
+        info["S2"] = spin["S2"]
     if record["forces_Ha_per_Bohr"] is not None:
         info["max_force_Ha_per_Bohr"] = float(np.linalg.norm(np.asarray(record["forces_Ha_per_Bohr"]), axis=1).max())
     if record["dipole_au"] is not None:
@@ -133,21 +117,23 @@ def write_input_script(run_dir, record, use_gpu):
 
 def save_scf(run_dir, result, record):
     import pandas as pd
-    run_dir = Path(run_dir)
-    dmat = np.asarray(result["dmat"], dtype=float)
-    np.save(run_dir / "density_matrix.npy", dmat)
-    coefficients = getattr(result["dft"], "mo_coefficients", None)
+    run_dir, dft = Path(run_dir), result["dft"]
+    if record["spin"]:
+        dmats = {f"_{spin}": dmat for spin, dmat in zip(open_shell.SYMBOLS, result["dmat_spins"])}
+        coefficients = [getattr(dft, f"mo_coefficients_{spin}", None) for spin in open_shell.SYMBOLS]
+        coefficients = None if any(c is None for c in coefficients) else np.stack(coefficients)
+        np.save(run_dir / "density_matrix.npy", np.stack(list(dmats.values())))
+        table = open_shell.population_table(dft, projects._atoms(record["settings"]["xyz_content"]).get_chemical_symbols())
+        projects.write_text(run_dir / "atomic_populations.csv", table.to_csv(index=False))
+    else:
+        dmats, coefficients = {"": result["dmat"]}, getattr(dft, "mo_coefficients", None)
+        np.save(run_dir / "density_matrix.npy", np.asarray(result["dmat"], dtype=float))
     if coefficients is not None:
         np.save(run_dir / "mo_coefficients.npy", np.asarray(coefficients, dtype=float))
     if record["basis_functions"] <= DENSITY_CSV_LIMIT:
-        projects.write_text(run_dir / "density_matrix.csv", pd.DataFrame(dmat).to_csv(index=False))
-    energies = np.asarray(record["mo_energies_Ha"])
-    homo, lumo = record["homo_index"], record["lumo_index"]
-    table = pd.DataFrame({"Orbital": np.arange(len(energies)),
-                          "Label": [orbital_label(i, homo, lumo) for i in range(len(energies))],
-                          "Energy (Ha)": energies, "Energy (eV)": energies * HA_TO_EV,
-                          "Occupation": record["mo_occupations"]})
-    projects.write_text(run_dir / "orbital_energies.csv", table.to_csv(index=False))
+        for suffix, dmat in dmats.items():
+            projects.write_text(run_dir / f"density_matrix{suffix}.csv", pd.DataFrame(np.asarray(dmat, dtype=float)).to_csv(index=False))
+    projects.write_text(run_dir / "orbital_energies.csv", open_shell.orbital_table(dft, minus="-").to_csv(index=False))
     projects.write_json(run_dir / "results.json", record)
     projects.update_run(run_dir, summary=summary(record), pyfock_version=record["pyfock_version"])
 
@@ -166,16 +152,25 @@ class Source:
             return self.live
         if need_scf:
             dmat = np.load(self.run_dir / "density_matrix.npy")
+            # The spin state that the first SCF found is kept.
+            settings = open_shell.with_multiplicity(self.settings, (self.record.get("spin") or {}).get("multiplicity"))
             with capture(self.run_dir / "output.txt", "Restarting the SCF from the saved density (for the forces)"):
-                self.live = calculation_workflow.run_scf(dict(self.settings, use_gpu=self.use_gpu), start_dmat=dmat)
+                self.live = calculation_workflow.run_scf(dict(settings, use_gpu=self.use_gpu), start_dmat=dmat)
             return self.live
         if self.partial is None:
             mol, basis = calculation_workflow.build_system(self.settings)
             path = self.run_dir / "mo_coefficients.npy"
-            self.partial = dict(settings=self.settings, mol=mol, basis=basis,
-                                dmat=np.load(self.run_dir / "density_matrix.npy"),
-                                dft=SimpleNamespace(mo_coefficients=np.load(path) if path.is_file() else None,
-                                                    sao=bool(self.settings["use_sao_basis"])))
+            coefficients = np.load(path) if path.is_file() else None
+            dmat = np.load(self.run_dir / "density_matrix.npy")
+            dft = open_shell.from_record(self.record)
+            dft.sao = bool(self.settings["use_sao_basis"])
+            if self.record.get("spin"):
+                for index, spin in enumerate(open_shell.SYMBOLS):
+                    setattr(dft, f"mo_coefficients_{spin}", None if coefficients is None else coefficients[index])
+            else:
+                dft.mo_coefficients = coefficients
+            self.partial = dict(settings=self.settings, mol=mol, basis=basis, dft=dft,
+                                dmat=dmat.sum(axis=0) if dmat.ndim == 3 else dmat, dmat_spins=tuple(dmat) if dmat.ndim == 3 else None)
         return self.partial
 
 
@@ -187,7 +182,9 @@ def _expand(tasks, record):
             if homo is None:
                 record["errors"].append({"task": "homo_lumo", "message": "This system has no HOMO/LUMO pair to plot."})
                 continue
-            out += [{"kind": "cube", "orbital": index, "resolution": task.get("resolution", 40)} for index in (homo, lumo)]
+            out += [{"kind": "cube", "orbital": orbital, "resolution": task.get("resolution", 40)} for orbital in (homo, lumo)]
+        elif task["kind"] == "cube" and task.get("orbital") == open_shell.SPIN_DENSITY and not record.get("spin"):
+            continue  # nothing to plot: a closed shell has no spin density
         else:
             out.append(task)
     return out
@@ -210,10 +207,10 @@ def run_properties(run_dir, record, tasks, source, use_gpu):
         try:
             if kind == "cube":
                 orbital, resolution = task.get("orbital"), int(task.get("resolution", 40))
-                name = cube_filename(orbital, resolution)
+                name = open_shell.cube_filename(orbital, resolution)
                 if any(c["file"] == f"cubes/{name}" for c in record["cubes"]):
                     continue
-                label = "Generating the electron density" if orbital is None else f"Generating MO {orbital}"
+                label = open_shell.generating(orbital)
                 with capture(log, label):
                     text = calculation_workflow.generate_cube(source.get(), orbital, resolution)
                 (run_dir / "cubes").mkdir(exist_ok=True)
@@ -299,14 +296,19 @@ def optimize_job(run_dir, job):
     projects.write_text(folder / "start_structure.xyz", settings["xyz_content"].strip() + "\n")
     opt_settings = dict(settings, **optimizer)
     on_gpu = calculation_workflow.use_gpu_for(dict(settings, use_gpu=gpu))
-    projects.write_text(folder / "optimize.py", geometry_optimization.build_reproduction_script(
-        xyz_content=settings["xyz_content"], optimizer_name=optimizer["optimizer"], force_convergence=optimizer["fmax"],
-        functional=settings["xc_functional"], basis_set=settings["basis_set"],
-        auxiliary_basis=settings["auxbasis"].strip() or "def2-universal-jfit", scf_convergence=settings["conv_crit"],
-        scf_max_iterations=settings["max_iterations"], use_sao_basis=settings["use_sao_basis"],
-        grid_level=settings["grid_level"], initial_guess=settings["initial_guess"], ncores=settings["ncores"],
-        max_cycles=optimizer["max_cycles"], dispersion=settings["dispersion"], use_gpu=gpu,
-        density_fitting=calculation_workflow.density_fitting(settings)))
+
+    def write_script(multiplicity=None):
+        projects.write_text(folder / "optimize.py", geometry_optimization.build_reproduction_script(
+            xyz_content=settings["xyz_content"], optimizer_name=optimizer["optimizer"], force_convergence=optimizer["fmax"],
+            functional=settings["xc_functional"], basis_set=settings["basis_set"],
+            auxiliary_basis=settings["auxbasis"].strip() or "def2-universal-jfit", scf_convergence=settings["conv_crit"],
+            scf_max_iterations=settings["max_iterations"], use_sao_basis=settings["use_sao_basis"],
+            grid_level=settings["grid_level"], initial_guess=settings["initial_guess"], ncores=settings["ncores"],
+            max_cycles=optimizer["max_cycles"], dispersion=settings["dispersion"], use_gpu=gpu,
+            density_fitting=calculation_workflow.density_fitting(settings),
+            spin=open_shell.with_multiplicity(settings, multiplicity)))
+
+    write_script()
 
     def on_step(records):
         projects.write_json(folder / "progress.json", {"records": records, "fmax": optimizer["fmax"],
@@ -314,6 +316,7 @@ def optimize_job(run_dir, job):
 
     with capture(folder / "output.txt"):
         outcome = geometry_optimization.run_optimization(dict(opt_settings, use_gpu=on_gpu), on_step=on_step)
+    write_script(outcome["multiplicity"])  # with the multiplicity that the SCF found, if it was not given
     records = outcome["records"]
     cycles = int(records[-1]["Cycle"])
     name = projects.formula(settings["xyz_content"])
@@ -330,7 +333,7 @@ def optimize_job(run_dir, job):
         "settings": opt_settings, "start_xyz": settings["xyz_content"], "start_choice": spec.get("start_choice", "Custom"),
         "final_xyz": final_xyz, "converged": bool(outcome["converged"]), "elapsed": float(outcome["elapsed"]),
         "basis_functions": int(outcome["basis_functions"]), "force_method": outcome["force_method"],
-        "symbols": outcome["symbols"], "records": records, "ran_on_gpu": bool(on_gpu), "gpu_requested": gpu,
+        "multiplicity": outcome["multiplicity"], "symbols": outcome["symbols"], "records": records, "ran_on_gpu": bool(on_gpu), "gpu_requested": gpu,
         "frames": [{"positions": np.asarray(f["positions"]).tolist(), "energy_ev": float(f["energy_ev"]),
                     "forces_ev": np.asarray(f["forces_ev"]).tolist()} for f in outcome["frames"]],
     })

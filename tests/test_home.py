@@ -43,6 +43,7 @@ def fake_optimization(settings, on_step=None):
             on_step(records)
     xyz = "3\nfinal\n" + "\n".join(f"{s} {x:.8f} {y:.8f} {z:.8f}" for s, (x, y, z) in zip("OHH", final)) + "\n"
     return {"basis_functions": 7, "converged": True, "elapsed": 1.5, "force_method": "analytical", "frames": frames,
+            "multiplicity": settings.get("multiplicity", 1),
             "symbols": ["O", "H", "H"], "records": records, "optimized_xyz": xyz, "optimized_extxyz": "ext",
             "trajectory_extxyz": "traj", "optimizer_log": "LBFGS log"}
 

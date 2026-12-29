@@ -184,6 +184,85 @@ Cd    0.000000    0.000000    2.980000""",
 
 }
 
+# Radicals, triplets and other open shells for the Home page. The spin state that differs from PyFock's automatic one
+# (even number of electrons: singlet, odd: doublet, single atom: its ground state) is in EXAMPLE_SPIN_STATES.
+# Geometries: B3LYP/def2-TZVP, optimized with PyFock in the ground state; CrO: 1.62 Å (experiment: 1.615 Å).
+OPEN_SHELL_MOLECULES = {
+    "Oxygen (triplet)": """2
+Oxygen molecule O2, triplet ground state
+O     0.000000    0.000000   -0.602144
+O     0.000000    0.000000    0.602144""",
+
+    "Methyl radical": """4
+Methyl radical CH3, doublet
+C     0.000000    0.000000    0.000000
+H     1.079000    0.000000    0.000000
+H    -0.539500    0.934441    0.000000
+H    -0.539500   -0.934441    0.000000""",
+
+    "Allyl radical": """8
+Allyl radical C3H5, doublet
+C     0.000000    0.000000    0.433139
+C     0.000000    1.225086   -0.202556
+C     0.000000   -1.225086   -0.202556
+H     0.000000    0.000000    1.519938
+H     0.000000    1.295384   -1.283329
+H     0.000000    2.150108    0.356381
+H     0.000000   -1.295384   -1.283329
+H     0.000000   -2.150108    0.356381""",
+
+    "Methylene (triplet)": """3
+Methylene CH2, triplet ground state
+C     0.000000    0.000000   -0.059281
+H     0.000000    0.996198    0.353187
+H     0.000000   -0.996198    0.353187""",
+
+    "Hydroxyl radical": """2
+Hydroxyl radical OH, doublet
+O     0.000000    0.000000   -0.057892
+H     0.000000    0.000000    0.918868""",
+
+    "Nitric oxide": """2
+Nitric oxide NO, doublet
+N     0.000000    0.000000   -0.610473
+O     0.000000    0.000000    0.534464""",
+
+    "Nitrogen dioxide": """3
+Nitrogen dioxide NO2, doublet
+N     0.000000    0.000000   -0.320839
+O     0.000000    1.097625    0.140445
+O     0.000000   -1.097625    0.140445""",
+
+    "Water cation": """3
+Water radical cation H2O+, charge +1, doublet
+O     0.000000    0.000000   -0.064681
+H     0.000000    0.825680    0.513309
+H     0.000000   -0.825680    0.513309""",
+
+    "Nitrogen atom": """1
+Nitrogen atom, quartet ground state
+N     0.000000    0.000000    0.000000""",
+
+    "Chromium oxide": """2
+Chromium oxide CrO, quintet ground state
+Cr    0.000000    0.000000    0.000000
+O     0.000000    0.000000    1.620000""",
+
+    "Stretched hydrogen": """2
+Stretched hydrogen molecule H2, broken-symmetry singlet
+H     0.000000    0.000000   -1.500000
+H     0.000000    0.000000    1.500000""",
+}
+
+# Entries of the page's charge field, spin menu (open_shell.choices) and starting moments.
+EXAMPLE_SPIN_STATES = {
+    "Oxygen (triplet)": {"spin": "3"},
+    "Methylene (triplet)": {"spin": "3"},
+    "Water cation": {"charge": 1},
+    "Chromium oxide": {"spin": "free"},
+    "Stretched hydrogen": {"spin": "1u", "moments": "1, -1"},
+}
+
 # The functionals offered, by family, and what PyFock's DFT(xc=...) receives for each: a name, or a list of
 # LibXC IDs for those PyFock evaluates through pylibxc. Saved projects store the names on the left.
 XC_FUNCTIONALS = {
@@ -297,7 +376,7 @@ PYSCF_XC_FUNCTIONALS = {
 BASIS_SETS = ["sto-3g", "sto-6g", "3-21G", "4-31G", "6-31G", "6-31+G", "6-31++G", "cc-pvDZ", "def2-SVP", "def2-TZVP"]
 
 # Order of the example molecules offered in the molecule picker ("Custom" means paste or upload).
-EXAMPLE_MOLECULE_CHOICES = ['Water', 'Acetone', 'Tetrahydrofuran', 'Pyrrole', 'Dimethyl Ether', 'Benzene', 'Carbon Dioxide', 'Hydrogen Peroxide', 'Formic Acid', 'Hydrogen Sulfide', 'Methane', 'AgCl', 'Cd dimer', 'Custom']
+EXAMPLE_MOLECULE_CHOICES = ['Water', 'Acetone', 'Tetrahydrofuran', 'Pyrrole', 'Dimethyl Ether', 'Benzene', 'Carbon Dioxide', 'Hydrogen Peroxide', 'Formic Acid', 'Hydrogen Sulfide', 'Methane', 'AgCl', 'Cd dimer', *OPEN_SHELL_MOLECULES, 'Custom']
 
 # Teaching notes for the Home page: (family, rung on Jacob's ladder, one-line description).
 FUNCTIONAL_INFO = {

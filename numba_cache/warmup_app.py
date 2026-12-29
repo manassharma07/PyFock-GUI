@@ -20,6 +20,7 @@ os.chdir(ROOT)
 import numba_kernel_cache  # noqa: E402, F401  (as on every page: before anything imports numba)
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
+import open_shell  # noqa: E402
 from calculation_workflow import functional_needs  # noqa: E402
 from dft_options import EMBEDDING_FUNCTIONALS, XC_FUNCTIONALS, default_auxbasis  # noqa: E402
 
@@ -96,6 +97,24 @@ def home(molecule, basis, xc, ao="SAO", guess="sano", grid=3, forces=True, dipol
     at.run()
     if "ds_result" not in at.session_state:
         return problems(at) or ["SCF produced no result"]
+    return problems(at)
+
+
+def spin(molecule, basis, xc, iterations=50, level_shift=0.0, cubes=True, **options):
+    """An open-shell example (it brings its charge and spin state along) with its spin density."""
+    at = page("Home.py")
+    home_setup(at, molecule, basis, xc, **options)
+    widget(at, "number_input", "Max iterations").set_value(iterations)
+    widget(at, "number_input", "Level shift (Ha)").set_value(level_shift)
+    widget(at, "button_group", "Also compute after the SCF").set_value(
+        ["Forces", "Dipole"] + (["HOMO & LUMO", "Density", "Spin density"] if cubes else []))
+    at.run()
+    widget(at, "button", "Run SCF").click()
+    at.run()
+    if "ds_result" not in at.session_state:
+        return problems(at) or ["SCF produced no result"]
+    if not open_shell.is_polarized(at.session_state["ds_result"]["dft"]):
+        return ["the calculation was not spin-polarized"]
     return problems(at)
 
 
@@ -225,6 +244,27 @@ def main():
                                  m, b, xc, ao=ao, forces=ao == "SAO" or default_auxbasis(xc) != "def2-universal-jkfit"))
         for molecule in ["Hydrogen Sulfide", "Benzene", "Methane"]:
             case(f"home {molecule} def2-SVP PBE", lambda m=molecule: home(m, "def2-SVP", "PBE"))
+
+    if run("spin") and open_shell.available():
+        for xc in XC_ALL:
+            case(f"spin Methyl radical def2-SVP {xc}", lambda xc=xc: spin("Methyl radical", "def2-SVP", xc))
+        for xc in ["LDA", "PBE", "R2SCAN", "TPSS", "B3LYP", "HF"]:
+            case(f"spin Methyl radical def2-SVP {xc} CAO", lambda xc=xc: spin("Methyl radical", "def2-SVP", xc, ao="CAO"))
+        for xc in ["PBE", "R2SCAN", "HF", "B3LYP", "CAM-B3LYP", "wB97M-V"]:
+            case(f"spin Hydroxyl radical def2-SVP {xc} no density fitting",
+                 lambda xc=xc: spin("Hydroxyl radical", "def2-SVP", xc, cubes=False, fitted=False))
+        for xc in ["PBE", "HF"]:
+            case(f"spin Methyl radical def2-SVP {xc} core guess",
+                 lambda xc=xc: spin("Methyl radical", "def2-SVP", xc, guess="core", cubes=False))
+        for basis in BASIS_ALL:
+            case(f"spin Oxygen (triplet) {basis} PBE", lambda b=basis: spin("Oxygen (triplet)", b, "PBE"))
+        for molecule in ["Nitrogen atom", "Water cation", "Chromium oxide", "Stretched hydrogen"]:
+            for xc in ["PBE", "B3LYP"]:
+                case(f"spin {molecule} def2-SVP {xc}", lambda m=molecule, xc=xc: spin(m, "def2-SVP", xc))
+        case("spin Nitric oxide def2-SVP PBE level shift", lambda: spin("Nitric oxide", "def2-SVP", "PBE", level_shift=0.3))
+        for xc in ["LDA", "PBE", "R2SCAN", "HF", "B3LYP", "CAM-B3LYP", "wB97M-V"]:
+            case(f"spin geomopt Methyl radical sto-3g {xc}", lambda xc=xc: geomopt("Methyl radical", "sto-3g", xc))
+        case("spin geomopt Chromium oxide def2-SVP PBE", lambda: geomopt("Chromium oxide", "def2-SVP", "PBE"))
 
     if run("integrals"):
         for basis in BASIS_ALL:
