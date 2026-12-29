@@ -7,7 +7,7 @@ dependencies:
   # If you change them, rerun numba_cache/build_cache.sh on a Linux x86_64 machine.
   - python=3.12
   - pip
-  - pylibxc=7.0.0  # only this is installed via conda; PyFock 0.2.8 cannot use HSE06, LC-wPBE and CAM-QTP01 from 7.2
+  - pylibxc=7.0.0  # only this is installed via conda; changing it can break Streamlit Cloud's in-place update (restart the app then)
 
   - pip:
       - streamlit
@@ -17,7 +17,7 @@ dependencies:
       - pandas
       - plotly
       - pyscf
-      - pyfock==0.2.8
+      - pyfock==0.2.9
       - numba==0.68.1
       - llvmlite==0.50.0
       - ase
