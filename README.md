@@ -19,6 +19,8 @@ Try PyFock GUI instantly without local installation:
 - Alternative: [https://pyfock-gui.bragitoff.com](https://pyfock-gui.bragitoff.com)
 - HuggingFace: [https://manassharma07-pyfock-gui.hf.space/](https://manassharma07-pyfock-gui.hf.space/)
 
+**Video tour** (2:36, with sound): [media/pyfock-gui-walkthrough.mp4](media/pyfock-gui-walkthrough.mp4) shows a B3LYP/def2-SVP calculation, the electron density, orbitals, forces, the dipole moment, a geometry optimization and atomic charges.
+
 ## Features
 
 ### Computational Capabilities
