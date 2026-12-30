@@ -12,7 +12,6 @@ and a GPU switch whose input scripts run on a GPU even where this server has non
 """
 import numba_kernel_cache  # noqa: F401  (must run before numba/pyfock are imported)
 
-import contextlib
 import io
 import json
 import math
@@ -39,7 +38,8 @@ import deployment
 import local_mode
 import projects
 from geometry_optimization import MAX_OPTIMIZATION_CYCLES, OPTIMIZER_HELP, OPTIMIZERS, build_reproduction_script
-from gui_common import DOCS_URL, PYFOCK_ICON, WEBSITE_URL, page_title, render_sidebar
+from gui_common import DOCS_URL, PYFOCK_ICON, WEBSITE_URL, calculation_turn, page_title, render_sidebar
+from shared_server import capture_output
 
 st.set_page_config(
     page_title="DFT using PyFock · PyFock GUI",
@@ -620,15 +620,16 @@ def history_row(task, energy_ha, gap_ev, steps, converged, elapsed, ran_on_gpu, 
     return len(history) - 1
 
 
-def run_scf_task(area):
+def run_scf_task(area, turn):
     from calculation_workflow import run_scf
+    turn.take()
     log = io.StringIO()
     with area:
         with st.status("Running the SCF calculation…", expanded=False) as status:
             try:
                 if atoms is None:
                     raise ValueError(atoms_error)
-                with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+                with capture_output(log):
                     completed = run_scf(dict(settings, use_gpu=gpu_wanted))
             except Exception as exc:
                 st.session_state.ds_error = (str(exc), log.getvalue(), dict(settings))
@@ -652,9 +653,10 @@ def run_scf_task(area):
     return True
 
 
-def optimize_task(area):
+def optimize_task(area, turn):
     from calculation_workflow import use_gpu_for
     from geometry_optimization import run_optimization
+    turn.take()
     opt_settings = dict(settings, optimizer=st.session_state.ds_optimizer, fmax=float(st.session_state.ds_fmax),
                         max_cycles=int(st.session_state.ds_max_cycles))
     on_gpu = use_gpu_for(dict(settings, use_gpu=gpu_wanted))
@@ -676,7 +678,7 @@ def optimize_task(area):
             try:
                 if atoms is None:
                     raise ValueError(atoms_error)
-                with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+                with capture_output(log):
                     outcome = run_optimization(dict(opt_settings, use_gpu=on_gpu), on_step=on_step)
             except Exception as exc:
                 st.session_state.ds_error = (f"Geometry optimization failed: {exc}", log.getvalue(), dict(settings))
@@ -706,7 +708,7 @@ def optimize_task(area):
     return True
 
 
-def property_task(task, area):
+def property_task(task, area, turn):
     from calculation_workflow import calculate_dipole, calculate_forces, compare_energy, generate_cube
     result = st.session_state.get("ds_result")
     if result is None:
@@ -718,7 +720,7 @@ def property_task(task, area):
             area.info("This system has no HOMO/LUMO pair to plot.")
             return
         for orbital in (homo, lumo):
-            property_task({"kind": "cube", "orbital": orbital}, area)
+            property_task({"kind": "cube", "orbital": orbital}, area, turn)
         return
     if kind == "localize":
         task = dict(task, scheme=analysis.scheme_for(task["scheme"], len(atoms)))
@@ -792,11 +794,12 @@ def property_task(task, area):
             result["comparison"] = value
     else:
         return
+    turn.take()  # only here: what was computed before is shown without waiting
     log = io.StringIO()
     with area:
         with st.spinner(label + "…"):
             try:
-                with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+                with capture_output(log):
                     value = compute()
                 save(value)
                 if action not in result["actions"]:
@@ -972,20 +975,21 @@ with view_col:
     status_area = st.container()
 
 pending = st.session_state.pop("ds_pending", [])
-if not LOCAL:
-    for position, task in enumerate(pending):
-        if task["kind"] == "optimize":
-            if not optimize_task(status_area):
-                break
-            # The optimized structure is now the molecule: compute the energy and the requested
-            # properties there, in a fresh run that sees the new structure.
-            st.session_state.ds_pending = [{"kind": "run"}] + pending[position + 1:]
-            st.rerun()
-        elif task["kind"] == "run":
-            if not run_scf_task(status_area):
-                break
-        else:
-            property_task(task, status_area)
+if pending and not LOCAL:
+    with calculation_turn(status_area, first=pending[0].get("continued", False)) as turn:
+        for position, task in enumerate(pending):
+            if task["kind"] == "optimize":
+                if not optimize_task(status_area, turn):
+                    break
+                # The optimized structure is now the molecule: compute the energy and the requested
+                # properties there, in a fresh run that sees the new structure.
+                st.session_state.ds_pending = [{"kind": "run", "continued": True}] + pending[position + 1:]
+                st.rerun()
+            elif task["kind"] == "run":
+                if not run_scf_task(status_area, turn):
+                    break
+            else:
+                property_task(task, status_area, turn)
 
 if LOCAL:
     shown_run, active_runs, failed_run = local_mode.pick_runs(runs, fp_scf, fp_opt, st.session_state.get("lm_selected"))

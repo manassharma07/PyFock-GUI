@@ -15,13 +15,14 @@ strings of choices(): "auto", a multiplicity such as "3", "1u" (a spin-polarized
 An orbital is named by its index for a closed shell and by "alpha:4" or "beta:4" for a spin-polarized one. As the
 subject of a cube file, None is the electron density, "spin" the spin density and "lmo:..." a localized orbital (analysis.py).
 """
-import contextlib
 import functools
 import io
 import re
 from types import SimpleNamespace
 
 import numpy as np
+
+from shared_server import capture_output
 
 DEFAULTS = {"charge": 0, "multiplicity": 1, "spin_polarized": False, "atomic_moments": None, "level_shift": 0.0, "damping": 0.0}
 NAMES = {1: "singlet", 2: "doublet", 3: "triplet", 4: "quartet", 5: "quintet", 6: "sextet", 7: "septet", 8: "octet",
@@ -61,7 +62,7 @@ def name(multiplicity):
 def _ground_state(number, charge):
     """PyFock's multiplicity of a single atom or ion (Hund's rules)."""
     from pyfock import Mol
-    with contextlib.redirect_stdout(io.StringIO()):
+    with capture_output(io.StringIO()):
         return Mol(atoms=[[int(number), 0.0, 0.0, 0.0]], charge=int(charge)).default_unpaired_electrons()[0] + 1
 
 

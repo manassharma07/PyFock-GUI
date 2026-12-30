@@ -16,13 +16,12 @@ Every orbital has its number (from 1, as in PyFock's output), its spin (None for
 each atom, its centre and spread, and what it is in words. As the subject of a cube file it is called
 "lmo:boys:3", or "lmo:boys:alpha:3" for a spin-polarized calculation.
 """
-import contextlib
 import io
-import sys
 
 import numpy as np
 
 import open_shell
+from shared_server import capture_output
 
 CHARGES_GUIDE = "guide/charges-and-dipoles.html#atomic-charges"  # pages of the PyFock documentation
 LOCALIZATION_GUIDE = "guide/localized-orbitals.html"
@@ -58,21 +57,6 @@ CORE_ORBITALS = ((2, 0), (10, 1), (18, 5), (30, 9), (36, 14), (48, 18), (54, 23)
 def _host(array):
     """A NumPy array from a NumPy or CuPy one."""
     return np.asarray(array.get() if hasattr(array, "get") else array, dtype=float)
-
-
-class _Tee(io.StringIO):
-    """Keeps what is printed while passing it on."""
-
-    def __init__(self, stream):
-        super().__init__()
-        self.stream = stream
-
-    def write(self, text):
-        self.stream.write(text)
-        return super().write(text)
-
-    def flush(self):
-        self.stream.flush()
 
 
 # ---------------------------------------------------------------- atomic charges
@@ -270,12 +254,12 @@ def localize(result, scheme, cores=False):
     names = [f"{chemical_symbols[number]}{i + 1}" for i, number in enumerate(mol.element_numbers())]
     positions = np.asarray(mol.coordsBohrs, dtype=float)
     to_angstrom = 0.529177210903
-    printed = _Tee(sys.stdout)
+    printed = io.StringIO()
     localized, systems = {}, {}
     for spin, first, last in ranges:
         if spin is not None:
             print(f"\n{spin.capitalize()} electrons, orbitals {first} to {last - 1}:")
-        with contextlib.redirect_stdout(printed):
+        with capture_output(printed, pass_on=True):
             localized[spin] = _host(getattr(Localization, scheme)(mol, basis, _coefficients(dft, spin)[:, first:last], ncores=ncores))
         systems[spin] = Localization._System(mol, basis, localized[spin], ncores)
 

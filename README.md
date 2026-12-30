@@ -174,7 +174,7 @@ The hosted app skips most of this compilation: `numba_cache/` holds the PyFock k
 
 ### System Limits
 
-The hosted app runs on a small shared machine, so it uses one CPU core and limits calculations to 120 basis functions (40 on the Molecular Integrals page), 50 SCF iterations and 10 geometry optimization cycles.
+The hosted app runs on a small shared machine, so it uses one CPU core and limits calculations to 120 basis functions (40 on the Molecular Integrals page), 50 SCF iterations and 10 geometry optimization cycles. It runs three calculations of all visitors at a time; further ones wait in line, with a message that shows their place, and start by themselves.
 
 Run locally, the GUI detects that it is not on Streamlit Community Cloud, keeps every calculation in a project (see *Projects on Your Own Computer*) and lifts all of these limits; how far you can go then depends on your memory, CPU/GPU and basis size. A **CPU cores** slider appears in the sidebar (default: the machine's physical cores) and applies to every page and to the downloaded scripts. To force either behavior, set `PYFOCK_GUI_MODE=hosted` (keep the limits, e.g. on a public server of your own) or `PYFOCK_GUI_MODE=local` before `streamlit run Home.py`.
 

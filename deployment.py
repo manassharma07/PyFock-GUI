@@ -20,6 +20,7 @@ HOSTED_LIMITS = {
     "embedding_iterations": 100,       # FDE / sDFT max iterations
     "freeze_and_thaw_cycles": 6,
     "pubchem_atoms": 400,
+    "calculations_at_once": 3,         # of all visitors together; one at the size limit takes up to 0.5 GB of the 2.7 GB
 }
 # Upper ends of sliders, which need one even when running locally.
 CUBE_RESOLUTION_MAX = {"hosted": 50, "local": 120}

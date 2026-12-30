@@ -6,6 +6,7 @@ from pathlib import Path
 
 import streamlit as st
 
+import shared_server
 
 REQUIRED_PYFOCK = "0.3.1"  # the oldest PyFock that has everything the GUI uses
 WEBSITE_URL = "https://pyfock.bragitoff.com"
@@ -196,6 +197,26 @@ def render_local_settings():
     import local_mode
     local_mode.sidebar()  # the calculation queue, the editor for text files, and the close-tab warning
     st.sidebar.markdown("---")
+
+
+def calculation_turn(area, first=False):
+    """This visitor's turn to calculate (shared_server.Turn), with a message in area while others calculate.
+    Locally there is no limit."""
+    import deployment
+    at_once, message = deployment.limit("calculations_at_once"), []
+
+    def waiting(place):
+        if not message:
+            message.append(area.empty())
+        if place == 0:
+            message[0].empty()
+            return
+        ahead = "You are **next in line**" if place == 1 else f"You are **number {place} in line**"
+        message[0].info(f"{ahead}. This server runs {at_once} calculations at a time, and yours starts by itself. Please keep this page open; "
+                        "changing a setting cancels the calculation.", icon=":material/hourglass_top:")
+
+    ticket = st.session_state.setdefault("calculation_ticket", shared_server.Ticket())
+    return shared_server.Turn(at_once, ticket, waiting, first=first)
 
 
 def render_sidebar():

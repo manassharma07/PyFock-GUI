@@ -7,7 +7,6 @@ be run alongside to show what the embedding approximations cost and save.
 """
 import numba_kernel_cache  # noqa: F401  (must run before numba/pyfock are imported)
 
-import contextlib
 import io
 import json
 
@@ -25,7 +24,8 @@ from dft_options import (
     default_auxbasis,
 )
 from embedding_workflow import FDE_ENERGY_TERMS, SDFT_ENERGY_TERMS, build_embedding_script, detect_fragments, parse
-from gui_common import PYFOCK_ICON, page_title, render_sidebar
+from gui_common import PYFOCK_ICON, calculation_turn, page_title, render_sidebar
+from shared_server import capture_output
 
 st.set_page_config(page_title="FDE and subsystem DFT · PyFock GUI", page_icon=str(PYFOCK_ICON), layout="wide")
 render_sidebar()
@@ -198,10 +198,11 @@ if st.session_state.pop("em_pending", False) and atoms is not None and problem i
     from embedding_workflow import run_embedding, run_kohn_sham_reference
     on_gpu = use_gpu_for({"use_gpu": gpu_wanted})
     log = io.StringIO()
-    with status_area:
+    with calculation_turn(status_area) as turn, status_area:
+        turn.take()
         with st.status(f"Running {method}…", expanded=False) as status:
             try:
-                with contextlib.redirect_stdout(log), contextlib.redirect_stderr(log):
+                with capture_output(log):
                     outcome = run_embedding(dict(settings, use_gpu=on_gpu))
                     outcome["settings"] = dict(settings)
                     if st.session_state.em_compare:
