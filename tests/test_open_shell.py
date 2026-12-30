@@ -27,7 +27,6 @@ from test_projects import SETTINGS, local_session
 
 WATER = EXAMPLE_MOLECULES["Water"]
 STRUCTURES = Path(__file__).resolve().parents[1] / "structures"
-needs_pyfock = unittest.skipUnless(open_shell.available(), open_shell.NEEDS)
 
 
 def spin_state(molecule):
@@ -77,7 +76,6 @@ def polarized_dft(alpha, beta, occupied):
                            mo_occupations_beta=(np.arange(len(beta)) < occupied[1]).astype(float))
 
 
-@needs_pyfock
 class SpinStateTest(unittest.TestCase):
     def test_menu_offers_the_multiplicities_the_electrons_allow(self):
         water = open_shell.atomic_numbers(WATER)
@@ -124,8 +122,6 @@ class SpinStateTest(unittest.TestCase):
                                   (dict(xyz_content=WATER, charge=10), "No electrons")):
             with self.assertRaisesRegex(ValueError, message):
                 open_shell.check(settings)
-        with patch("open_shell.available", return_value=False), self.assertRaisesRegex(ValueError, "0.2.9"):
-            open_shell.check(settings_for("Methyl radical"))
 
     def test_only_what_differs_from_a_neutral_closed_shell_is_passed_on(self):
         closed = dict(SETTINGS, **open_shell.DEFAULTS)
@@ -215,7 +211,6 @@ class OrbitalTest(unittest.TestCase):
                          ["Generating the spin density", "Generating β MO 2"])
 
 
-@needs_pyfock
 class PyFockTest(unittest.TestCase):
     """Real calculations in small basis sets."""
 
@@ -416,7 +411,6 @@ class RunnerTest(unittest.TestCase):
         cube.assert_not_called()
         self.assertEqual(json.loads((folder / "results.json").read_text())["errors"], [])
 
-    @needs_pyfock
     def test_forces_from_the_saved_densities_of_a_real_run(self):
         settings = settings_for("Water cation")
         with contextlib.redirect_stdout(io.StringIO()):
@@ -439,7 +433,6 @@ class PageTest(unittest.TestCase):
     def pills(self, app):
         return next(p for p in app.button_group if p.label in ("Also compute after the SCF", "Then compute at the optimized structure"))
 
-    @needs_pyfock
     def test_open_shell_example_from_the_menu_to_the_results(self):
         cube_text, _ = synthetic_cube()
         with patch("calculation_workflow.run_scf", side_effect=fake_spin_scf) as scf, \
@@ -483,7 +476,6 @@ class PageTest(unittest.TestCase):
             self.widget(app.selectbox, "Molecule").set_value("Water cation").run()
             self.assertEqual(self.widget(app.number_input, "Charge").value, 1)  # every molecule keeps its own
 
-    @needs_pyfock
     def test_states_follow_the_charge_and_mistakes_stop_the_run(self):
         app = AppTest.from_file(PAGE).run(timeout=60)
 
@@ -505,23 +497,6 @@ class PageTest(unittest.TestCase):
         self.assertTrue(run_button().disabled)
         self.assertTrue(any("No electrons are left" in c.value for c in app.caption))
 
-    def test_with_an_older_pyfock(self):
-        with patch("open_shell.available", return_value=False), \
-             patch("calculation_workflow.run_scf", side_effect=fake_spin_scf) as scf:
-            app = AppTest.from_file(PAGE).run(timeout=60)
-            self.assertFalse(app.exception, app.exception)
-            self.assertNotIn("Methyl radical", self.widget(app.selectbox, "Molecule").options)
-            self.assertTrue(self.widget(app.selectbox, "Spin state").disabled)
-            self.assertTrue(self.widget(app.number_input, "Level shift (Ha)").disabled)
-            self.widget(app.number_input, "Charge").set_value(1).run()
-            self.assertTrue(next(b for b in app.button if b.label == "Run SCF").disabled)
-            self.assertTrue(any("0.2.9" in c.value for c in app.caption))
-            self.widget(app.number_input, "Charge").set_value(2).run()  # closed-shell ions work there too
-            next(b for b in app.button if b.label == "Run SCF").click().run()
-            self.assertFalse(app.exception, app.exception)
-            self.assertEqual(scf.call_args[0][0]["charge"], 2)
-
-    @needs_pyfock
     def test_imported_ions_keep_their_charge(self):
         record = {"cid": 1, "title": "Hydronium", "formula": "H3O+", "dimension": "3D", "charge": 1, "natoms": 4,
                   "xyz": "4\nHydronium\nO 0 0 0.1\nH 0 0.94 -0.2\nH 0.81 -0.47 -0.2\nH -0.81 -0.47 -0.2\n"}
@@ -533,7 +508,6 @@ class PageTest(unittest.TestCase):
             self.assertTrue(any("net charge, +1" in s.value for s in app.success))
             self.assertFalse(next(b for b in app.button if b.label == "Run SCF").disabled)
 
-    @needs_pyfock
     def test_saved_run_brings_its_spin_state_back(self):
         with tempfile.TemporaryDirectory() as folder, local_session(folder), \
              patch("calculation_workflow.run_scf", side_effect=fake_spin_scf), \

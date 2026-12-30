@@ -22,6 +22,7 @@ from types import SimpleNamespace
 import numpy as np
 import streamlit as st
 
+import analysis
 import deployment
 import jobs
 import open_shell
@@ -395,6 +396,7 @@ def saved_result(run):
         log=None, dispersion_energy=record.get("dispersion_energy_Ha", 0.0), ran_on_gpu=record.get("ran_on_gpu", False),
         gpu_requested=record.get("gpu_requested", False), errors=record.get("errors", []), run=run, path=folder,
         pyfock_version=record.get("pyfock_version"),
+        charges=record.get("atomic_charges") or {}, localized=record.get("localized_orbitals") or {},  # not in runs of before
     )
 
 
@@ -455,6 +457,10 @@ def missing_tasks(record, tasks):
             missing.append(task)
         elif kind == "comparison" and record.get("pyscf_reference") is None:
             missing.append(task)
+        elif kind == "charges" and task["method"] not in (record.get("atomic_charges") or {}):
+            missing.append(task)
+        elif kind == "localize" and analysis.scheme_key(task["scheme"], task.get("cores")) not in (record.get("localized_orbitals") or {}):
+            missing.append(task)
     return missing
 
 
@@ -469,8 +475,18 @@ def add_properties(current, run, tasks, use_gpu, ncores):
 def _task_names(tasks):
     names = {"forces": "forces", "dipole": "dipole", "comparison": "PySCF check", "homo_lumo": "HOMO & LUMO"}
     out = []
+    methods = [analysis.CHARGE_METHODS[task["method"]] for task in tasks if task["kind"] == "charges"]
+    if methods:
+        out.append(f"{', '.join(methods)} charges")
+    localized = [task for task in tasks if task["kind"] == "cube" and analysis.is_localized(task.get("orbital"))]
+    if len(localized) > 3:
+        out.append(f"{len(localized)} localized orbitals")
     for task in tasks:
-        if task["kind"] == "cube":
+        if task["kind"] == "charges" or (len(localized) > 3 and task in localized):
+            continue
+        if task["kind"] == "localize":
+            out.append(f"{analysis.key_name(analysis.scheme_key(task['scheme'], task.get('cores')))} orbitals")
+        elif task["kind"] == "cube":
             orbital = task.get("orbital")
             out.append({None: "density", open_shell.SPIN_DENSITY: "spin density"}.get(orbital) or open_shell.subject_name(orbital))
         else:
@@ -728,6 +744,7 @@ def runs_table(runs, ha_to_kcal):
             "Iterations / cycles": info.get("cycles", info.get("iterations")), "Converged": info.get("converged"),
             "Time (s)": None if info.get("wall_time_s") is None else round(float(info["wall_time_s"]) + float(info.get("optimization_s", 0.0)), 2),
             "Device": info.get("device"), "|μ| (D)": info.get("dipole_D"), "max |F| (Ha/Bohr)": info.get("max_force_Ha_per_Bohr"),
+            "Analysis": info.get("analysis"),
             "Created": (run.get("created") or "")[:16].replace("T", " "), "Folder": Path(run["path"]).name,
         })
     frame = pd.DataFrame(rows)

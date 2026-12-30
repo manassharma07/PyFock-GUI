@@ -1,7 +1,7 @@
 """Charge, spin state and the orbitals of both spins, shared by the Home page, the job runner and the scripts.
 
 PyFock runs radicals, triplets and other open shells with spin-polarized (unrestricted) Kohn-Sham DFT or
-Hartree-Fock since version 0.2.9 (available()). A calculation's settings describe the spin state with
+Hartree-Fock. A calculation's settings describe the spin state with
 
     charge            net charge of the molecule
     multiplicity      2S+1, or None: the SCF finds the number of unpaired electrons
@@ -13,18 +13,16 @@ Settings saved before these existed are neutral closed shells (DEFAULTS). The pa
 strings of choices(): "auto", a multiplicity such as "3", "1u" (a spin-polarized singlet) or "free".
 
 An orbital is named by its index for a closed shell and by "alpha:4" or "beta:4" for a spin-polarized one. As the
-subject of a cube file, None is the electron density and "spin" the spin density.
+subject of a cube file, None is the electron density, "spin" the spin density and "lmo:..." a localized orbital (analysis.py).
 """
 import contextlib
 import functools
-import importlib.util
 import io
 import re
 from types import SimpleNamespace
 
 import numpy as np
 
-NEEDS = "Spin-polarized calculations need PyFock 0.2.9 or newer (pip install -U pyfock)."
 DEFAULTS = {"charge": 0, "multiplicity": 1, "spin_polarized": False, "atomic_moments": None, "level_shift": 0.0, "damping": 0.0}
 NAMES = {1: "singlet", 2: "doublet", 3: "triplet", 4: "quartet", 5: "quintet", 6: "sextet", 7: "septet", 8: "octet",
          9: "nonet", 10: "decet"}
@@ -35,19 +33,9 @@ SYMBOLS = {"alpha": "α", "beta": "β"}
 HA_TO_EV = 27.211386245988
 
 
-@functools.lru_cache(maxsize=1)
-def available():
-    """Whether the installed PyFock has spin-polarized calculations."""
-    try:
-        return importlib.util.find_spec("pyfock.SCF_spin") is not None
-    except ImportError:
-        return False
-
-
 def convergence_hint():
     """What to change when an SCF does not converge."""
-    return ("Under Advanced, try a level shift of 0.3 Ha, allow more iterations, or add damping (0.3)." if available() else
-            "Allow more iterations under Advanced.")
+    return "Under Advanced, try a level shift of 0.3 Ha, allow more iterations, or add damping (0.3)."
 
 
 # ---------------------------------------------------------------- the spin state in the settings
@@ -80,7 +68,7 @@ def _ground_state(number, charge):
 def default_multiplicity(numbers, charge=0):
     """What PyFock takes without a given spin state: a singlet or doublet, for a single atom its ground state."""
     count = electrons(numbers, charge)
-    if len(numbers) == 1 and count > 0 and available():
+    if len(numbers) == 1 and count > 0:
         return _ground_state(int(numbers[0]), int(charge))
     return count % 2 + 1
 
@@ -89,7 +77,7 @@ def choices(numbers, charge=0):
     """The entries of the spin menu that are possible for this number of electrons."""
     count = electrons(numbers, charge)
     found = ["auto"]
-    if count < 1 or not available():
+    if count < 1:
         return found
     default = default_multiplicity(numbers, charge)
     found += [str(m) for m in range(count % 2 + 1, min(count + 1, MAX_MULTIPLICITY) + 1, 2) if m != default]
@@ -181,10 +169,8 @@ def check(settings):
     if not spin["spin_polarized"]:
         if count % 2:
             raise ValueError(f"This molecule has an odd number of electrons ({count}), so it is not a closed shell. "
-                             + ("Choose its spin state, or change its charge." if available() else NEEDS))
+                             + "Choose its spin state, or change its charge.")
         return
-    if not available():
-        raise ValueError(NEEDS)
     multiplicity = spin["multiplicity"]
     if multiplicity is not None and (multiplicity < 1 or multiplicity - 1 > count or (count - multiplicity + 1) % 2):
         raise ValueError(f"A {name(multiplicity)} is not possible with {count} electrons. Choose another spin state, or change the charge.")
@@ -194,8 +180,8 @@ def mol_options(settings):
     """Keyword arguments of pyfock.Mol for the charge and the spin state (only those that are not its defaults)."""
     spin = spin_settings(settings)
     options = {"charge": int(spin["charge"])} if spin["charge"] else {}
-    # Without a multiplicity, PyFock gives a single atom its ground state. A version before 0.2.9 has no such option.
-    atom = settings["xyz_content"].split(None, 1)[0] == "1" and available()
+    # Without a multiplicity, PyFock gives a single atom its ground state.
+    atom = settings["xyz_content"].split(None, 1)[0] == "1"
     if spin["multiplicity"] is not None and (spin["spin_polarized"] or atom):
         options["multiplicity"] = int(spin["multiplicity"])
     return options
@@ -380,12 +366,23 @@ def tags(dft, minus="−"):
     return named
 
 
+def _is_localized(orbital):
+    return isinstance(orbital, str) and orbital.startswith("lmo:")
+
+
+def _analysis():
+    import analysis  # imported here because it uses this module
+    return analysis
+
+
 def subject_name(orbital):
     """What a cube file shows."""
     if orbital is None:
         return "Electron density"
     if orbital == SPIN_DENSITY:
         return "Spin density"
+    if _is_localized(orbital):
+        return _analysis().orbital_title(orbital)
     spin, index = split(orbital)
     return f"MO {index}" if spin is None else f"{SYMBOLS[spin]} MO {index}"
 
@@ -401,6 +398,8 @@ def cube_filename(orbital, resolution):
         return f"density_{resolution}.cube"
     if orbital == SPIN_DENSITY:
         return f"spin_density_{resolution}.cube"
+    if _is_localized(orbital):
+        return f"{_analysis().cube_stem(orbital)}_{resolution}.cube"
     spin, index = split(orbital)
     return f"MO_{index}_{resolution}.cube" if spin is None else f"MO_{spin}_{index}_{resolution}.cube"
 

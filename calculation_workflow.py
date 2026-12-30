@@ -10,6 +10,7 @@ import time
 
 import numpy as np
 
+import analysis
 import deployment
 import open_shell
 from dft_options import GRID_RESPONSE_FUNCTIONALS, PYSCF_XC_FUNCTIONALS, XC_FUNCTIONALS
@@ -41,9 +42,7 @@ def _pyfock_reads_exact_exchange(ids):
     from pyfock import XC
     try:
         XC.get_exact_exchange(list(ids), use_libxc=True)
-    except (NotImplementedError, AttributeError):
-        # PyFock 0.2.8 takes the range-separated hybrids of pylibxc 7.2 for unsupported ones; older versions, such as
-        # on a server whose update failed, do not have this function, and the page must still open there.
+    except NotImplementedError:
         return False
     return True
 
@@ -150,7 +149,7 @@ def run_scf(settings, start_dmat=None):
         energy, *dmats = dft.scf()  # one density matrix, or those of the alpha and beta electrons
     return dict(settings=dict(settings), dft=dft, mol=mol, basis=basis,
                 energy=energy, dmat=sum(dmats), dmat_spins=tuple(dmats) if len(dmats) == 2 else None, elapsed=time.perf_counter()-started,
-                actions=[], cubes={}, forces=None, dipole=None, comparison=None, log='',
+                actions=[], cubes={}, forces=None, dipole=None, comparison=None, charges={}, localized={}, log='',
                 dispersion_energy=float(getattr(dft, 'Edisp', 0.0) or 0.0),
                 ran_on_gpu=bool(on_gpu and getattr(dft, 'use_gpu', False)))
 
@@ -170,7 +169,8 @@ def calculate_dipole(result):
 
 
 def generate_cube(result, orbital, resolution):
-    """A cube file as text: the electron density (orbital None), the spin density (open_shell.SPIN_DENSITY) or an orbital."""
+    """A cube file as text: the electron density (orbital None), the spin density (open_shell.SPIN_DENSITY), a localized
+    orbital (named as in analysis.py) or an orbital of the SCF."""
     from pyfock import Utils
     mol, basis, dft = result['mol'], result['basis'], result['dft']
     with tempfile.TemporaryDirectory() as directory:
@@ -184,8 +184,11 @@ def generate_cube(result, orbital, resolution):
             alpha, beta = result['dmat_spins']
             Utils.write_density_cube(mol, basis, alpha - beta, path, quantity='spin density', **options)
         else:
-            spin, index = open_shell.split(orbital)
-            coefficients = getattr(dft, 'mo_coefficients' if spin is None else f'mo_coefficients_{spin}')[:, index]
+            if analysis.is_localized(orbital):
+                coefficients = analysis.orbital_coefficients(result.get('localized'), orbital)
+            else:
+                spin, index = open_shell.split(orbital)
+                coefficients = getattr(dft, 'mo_coefficients' if spin is None else f'mo_coefficients_{spin}')[:, index]
             if dft.sao:
                 coefficients = basis.cart2sph_basis().T @ coefficients
             Utils.write_orbital_cube(mol, basis, coefficients, path, **options)
@@ -342,9 +345,13 @@ dft.dispersion_atm = {bool(dispersion["atm"])!r}
     if use_gpu:
         gpu_note = '''# use_gpu=True runs the SCF on an NVIDIA GPU and needs CuPy (e.g. pip install cupy-cuda12x).
 # Without CuPy or a GPU, PyFock prints a note and runs on the CPU; dft.use_gpu tells what ran.
-''' + ('# Spin-polarized calculations run on the CPU in any case for now (PyFock 0.2.9).\n' if polarized else '')
+''' + ('# Spin-polarized calculations run on the CPU in any case for now.\n' if polarized else '')
         script = script.replace('from pyfock import Basis, Mol, DFT\n', f'from pyfock import Basis, Mol, DFT\n\n{gpu_note}', 1)
         script += 'print("Ran on the GPU:", dft.use_gpu)\n'
+    modules = [name for name, kind in (('Charges', 'charges'), ('Localization', 'localize'), ('Utils', 'cube'))
+               if any(action['kind'] == kind for action in result['actions'])]
+    if modules:
+        script += f"\nfrom pyfock import {', '.join(modules)}\n"
     for action in result['actions']:
         if action['kind'] == 'forces':
             response, note = '', ''
@@ -362,9 +369,11 @@ dipole_matrix = Integrals.dipole_moment_mat_symm(basis)
 dipole = mol.get_dipole_moment(dipole_matrix, dmat)
 print("Dipole (Debye):", dipole * 2.541746473)
 '''
+        elif action['kind'] in ('charges', 'localize'):
+            script += analysis.script_lines(action, polarized)
         elif action['kind'] == 'cube':
             orbital, resolution = action['orbital'], action['resolution']
-            script += '\nfrom pyfock import Utils\n'
+            script += '\n'
             if orbital is None:
                 script += f'Utils.write_density_cube(mol, basis, dmat, "density_{resolution}.cube", nx={resolution}, ny={resolution}, nz={resolution}, ncores=dft.ncores)\n'
             elif orbital == open_shell.SPIN_DENSITY:
@@ -373,8 +382,13 @@ Utils.write_density_cube(mol, basis, dmat_alpha - dmat_beta, "{open_shell.cube_f
                          nx={resolution}, ny={resolution}, nz={resolution}, ncores=dft.ncores, quantity="spin density")
 '''
             else:
-                spin, index = open_shell.split(orbital)
-                script += f'''coefficients = dft.mo_coefficients{'' if spin is None else '_' + spin}[:, {index}]
+                if analysis.is_localized(orbital):
+                    key, spin, number = analysis.split_id(orbital)
+                    column = f'{analysis.script_variable(key, spin)}[:, {number - 1}]'
+                else:
+                    spin, index = open_shell.split(orbital)
+                    column = f"dft.mo_coefficients{'' if spin is None else '_' + spin}[:, {index}]"
+                script += f'''coefficients = {column}
 if dft.sao:
     coefficients = basis.cart2sph_basis().T @ coefficients
 Utils.write_orbital_cube(mol, basis, coefficients, "{open_shell.cube_filename(orbital, resolution)}", nx={resolution}, ny={resolution}, nz={resolution}, ncores=dft.ncores)

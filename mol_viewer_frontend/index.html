@@ -506,6 +506,27 @@ function text(t, x, y, size, color) {
   o2.strokeStyle = dark ? "rgba(0,0,0,0.55)" : "rgba(255,255,255,0.85)";
   o2.strokeText(t, x, y); o2.fillStyle = color; o2.fillText(t, x, y);
 }
+function chip(t, x, y, size, color) {  // white text on a rounded patch, readable on any atom and in both themes
+  o2.font = "600 " + size + "px system-ui, -apple-system, 'Segoe UI', sans-serif";
+  o2.textAlign = "center"; o2.textBaseline = "middle";
+  var r = size / 2 + 3, w = Math.max(o2.measureText(t).width / 2 + 5 - r, 0);
+  o2.beginPath(); o2.arc(x - w, y, r, Math.PI / 2, 1.5 * Math.PI); o2.arc(x + w, y, r, -Math.PI / 2, Math.PI / 2); o2.closePath();
+  o2.fillStyle = color; o2.fill(); o2.lineWidth = 1; o2.strokeStyle = "rgba(255,255,255,0.65)"; o2.stroke();
+  o2.fillStyle = "#ffffff"; o2.fillText(t, x, y + 0.5);
+}
+function covered(k, F) {  // whether another atom hides the middle of atom k
+  var a = atoms[k]; if (!a) return false;
+  var v = toView(a.p, F), s = toScreen(v, F);
+  return !!s && atoms.some(function (b) {
+    if (b === a) return false;
+    var u = toView(b.p, F), q = u[2] > v[2] ? toScreen(u, F) : null;
+    return !!q && Math.hypot(q.x - s.x, q.y - s.y) < 0.95 * atomRadius(b) * q.s;
+  });
+}
+function showLayer(l) {  // one layer of a group at a time
+  l.visible = true;
+  if (l.group) layers.forEach(function (o) { if (o !== l && o.group === l.group) o.visible = false; });
+}
 function drawSelection(F) {
   if (!state.sel.length) return;
   var accent = "#ff4b4b", pts = state.sel.map(function (k) {
@@ -547,7 +568,10 @@ function drawNow() {
   });
   layers.forEach(function (l) {
     if (!l.visible) return;
-    layerData(l).labels.forEach(function (lb) { var s = toScreen(toView(lb.pos, F), F); if (s) text(lb.text, s.x, s.y, lb.size, lb.color); });
+    layerData(l).labels.forEach(function (lb) {
+      var s = toScreen(toView(lb.pos, F), F); if (!s || covered(lb.atom, F)) return;
+      (lb.chip ? chip : text)(lb.text, s.x, s.y, lb.size, lb.color);
+    });
   });
   drawSelection(F);
 }
@@ -802,7 +826,7 @@ function buildToolbar() {
   tb.appendChild(lab);
   layers.forEach(function (l) {
     var b = make("button", "chip", l.label, "Show or hide " + l.label.toLowerCase()); b.setAttribute("data-layer", l.id);
-    b.addEventListener("click", function () { l.visible = !l.visible; syncToolbar(); request(); save(); });
+    b.addEventListener("click", function () { if (l.visible) l.visible = false; else showLayer(l); syncToolbar(); request(); save(); });
     tb.appendChild(b);
   });
   if (frames) {
@@ -908,7 +932,7 @@ function load(data) {
   home = frames ? clampInt(D.home, 0, frames.length - 1) : 0;
   layers = (D.layers || []).map(function (l) {
     var out = convertLayerPart(l);
-    out.id = l.id; out.label = l.label; out.visible = l.visible !== false; out.buf = null;
+    out.id = l.id; out.label = l.label; out.visible = l.visible !== false; out.buf = null; out.group = l.group;
     out.frames = l.frames && frames ? l.frames.map(convertLayerPart) : null;
     return out;
   });
@@ -926,6 +950,7 @@ function load(data) {
     st.spin = prevState.spin;
     if (prev && D.focus === prev.focus && prevState.active < grids.length) st.active = prevState.active;
     layers.forEach(function (l) { if (l.id in prevVis) l.visible = prevVis[l.id]; });
+    layers.forEach(function (l) { if (l.group && l.visible && !(l.id in prevVis)) showLayer(l); });  // what was just computed
     if (sameScene) {
       st.sel = prevState.sel.filter(function (k) { return k < n; });
       if (frames && prevFrames === frames.length) st.frame = prevState.frame;
@@ -940,6 +965,7 @@ function load(data) {
     if (saved.focus === D.focus && saved.active < grids.length) st.active = saved.active;
     // The frame is not restored: a fresh scene opens where the page asks (the optimized structure).
   }
+  layers.slice().reverse().forEach(function (l) { if (l.group && l.visible) showLayer(l); });  // the first one of a group
   state = st;
   if (frames) { bonds = frames[state.frame].bonds || bonds; setPositions(frames[state.frame].pos); }
   R0 = D.rotation && D.rotation.length === 9 ? D.rotation.slice() : [1, 0, 0, 0, 1, 0, 0, 0, 1];

@@ -5,7 +5,8 @@ Molecules come from the examples, pasted or uploaded XYZ, or PubChem, and can be
 computes the energy (single point) or optimizes the geometry with ASE and then computes the
 energy at the optimized structure; properties (forces, dipole, orbitals, density, a PySCF check)
 can be added in the same run or later. Forces, the dipole, orbital and density surfaces and the
-optimization trajectory all appear in the same viewer. Ions, radicals, triplets and other open
+optimization trajectory all appear in the same viewer. Atomic charges and localized orbitals (bonds
+and lone pairs) come from the finished SCF too (analysis.py). Ions, radicals, triplets and other open
 shells run with separate orbitals for both spins (open_shell.py). Options include D3 dispersion
 and a GPU switch whose input scripts run on a GPU even where this server has none.
 """
@@ -14,6 +15,7 @@ import numba_kernel_cache  # noqa: F401  (must run before numba/pyfock are impor
 import contextlib
 import io
 import json
+import math
 from io import StringIO
 from pathlib import Path
 
@@ -24,6 +26,7 @@ import streamlit as st
 from ase.io import read as ase_read
 from plotly.subplots import make_subplots
 
+import analysis
 import mol_viewer
 import open_shell
 from calculation_workflow import cpu_reason, density_fitting, dftd3_available, functional_needs, gpu_status, has_pyscf_reference
@@ -36,7 +39,7 @@ import deployment
 import local_mode
 import projects
 from geometry_optimization import MAX_OPTIMIZATION_CYCLES, OPTIMIZER_HELP, OPTIMIZERS, build_reproduction_script
-from gui_common import PYFOCK_ICON, page_title, render_sidebar
+from gui_common import DOCS_URL, PYFOCK_ICON, WEBSITE_URL, page_title, render_sidebar
 
 st.set_page_config(
     page_title="DFT using PyFock · PyFock GUI",
@@ -52,12 +55,19 @@ HA_TO_EV = HARTREE_IN["eV"]
 AU_TO_DEBYE = 2.541746473
 HA_PER_BOHR_TO_EV_PER_ANG = HA_TO_EV / 0.529177210903
 VIEWER_HEIGHT = 540
-MAX_VIEWER_SURFACES = 6
+MAX_VIEWER_SURFACES = 6              # always kept in the 3D view; more while they are small enough to send to the browser
+MAX_VIEWER_POINTS = 1_500_000
+MAX_LOCALIZED_CUBES = 40             # "Draw all"
+LABELLED_ATOMS = 60                  # larger molecules start with the charges hidden in the 3D view
+NEGATIVE_CHARGE, POSITIVE_CHARGE = "#e45756", "#4c78a8"  # as in maps of the electrostatic potential: red is electron-rich
+CHARGE_CHIPS = {-1: "#c23b3b", 0: "#5f6368", 1: "#2f6db3"}  # the same in darker shades, for white text on them
+CENTRE_CHIP = "#7a4fc0"
 TASKS = ["Single point", "Optimize geometry"]
 DEFAULTS = {
     "ds_molecule": "Water", "ds_xyz_custom": "", "ds_xc": "LDA", "ds_basis": "sto-3g", "ds_ao": "SAO",
     "ds_aux": "def2-universal-jfit", "ds_df": True, "ds_grid": 3, "ds_guess": "sano", "ds_conv": 1e-6, "ds_maxit": 20,
     "ds_level_shift": 0.0, "ds_damping": 0.0,
+    "ds_charge_methods": list(analysis.CHARGE_METHODS), "ds_charge_view": "mulliken", "ds_loc_scheme": "pipek_mezey", "ds_loc_cores": False,
     "ds_also": [], "ds_res": 40, "ds_arrow_scale": 1.0, "ds_unit": "Ha", "ds_orbital": None,
     "ds_task": TASKS[0], "ds_optimizer": "LBFGS", "ds_fmax": 0.02, "ds_max_cycles": MAX_OPTIMIZATION_CYCLES if deployment.hosted() else deployment.LOCAL_OPTIMIZATION_CYCLES,
     "ds_d3": False, "ds_d3_damping": "d3bj", "ds_d3_atm": False, "ds_gpu": False,
@@ -155,11 +165,9 @@ if LOCAL:
     _applied = st.session_state.pop("lm_apply_structure", None)  # an optimization of this session finished
     if _applied:
         set_custom_structure(_applied["xyz"], _applied["notice"], open_shell.fields(_applied["settings"]))
-# Examples that need spin-polarized calculations are left out where PyFock is too old for them.
-molecule_choices = [m for m in EXAMPLE_MOLECULE_CHOICES if m not in OPEN_SHELL_MOLECULES or open_shell.available()]
 for _key, _default in DEFAULTS.items():
     _keep(_key, _default)
-if st.session_state.ds_molecule not in molecule_choices:
+if st.session_state.ds_molecule not in EXAMPLE_MOLECULE_CHOICES:
     st.session_state.ds_molecule = DEFAULTS["ds_molecule"]
 if st.session_state.ds_task not in TASKS:
     st.session_state.ds_task = TASKS[0]
@@ -252,6 +260,8 @@ def results_summary(result, homo, lumo):
         "forces_Ha_per_Bohr": None if result["forces"] is None else np.asarray(result["forces"]).tolist(),
         "dipole_Debye": None if result["dipole"] is None else (np.asarray(result["dipole"]) * AU_TO_DEBYE).tolist(),
         "pyscf_reference": result["comparison"],
+        "atomic_charges": result.get("charges") or {},
+        "localized_orbitals": analysis.record(result.get("localized")),
     }
 
 
@@ -274,6 +284,7 @@ def calculation_archive(result, opt, homo, lumo, python_script, use_gpu):
     with_opt = opt is not None and opt["final_xyz"] == settings["xyz_content"]
     signature = hashlib.sha1(repr((python_script, sorted(result["cubes"], key=str), result["forces"] is None,
                                    result["dipole"] is None, result["comparison"] is None,
+                                   analysis.computed(result.get("charges")), list(result.get("localized") or {}),
                                    with_opt and (opt["start_xyz"], opt["elapsed"]), use_gpu)).encode()).hexdigest()
     cached = result.get("archive")
     if cached and cached[0] == signature:
@@ -288,7 +299,7 @@ def calculation_archive(result, opt, homo, lumo, python_script, use_gpu):
         "input.py": (python_script, "PyFock script that repeats this calculation and every property computed: python input.py"),
         "output.txt": (strip_ansi(result["log"]), "PyFock's output log"),
         "structure.xyz": (settings["xyz_content"].strip() + "\n", "the structure the SCF ran on (Å)"),
-        "results.json": (results_json(result, homo, lumo), "settings, energies, orbital energies, forces, dipole and PySCF check"),
+        "results.json": (results_json(result, homo, lumo), "settings, energies, orbital energies and every property computed, as JSON"),
         "orbital_energies.csv": (open_shell.orbital_table(dft).to_csv(index=False), "orbital energies (Ha, eV) and occupations"),
     }
     if result.get("dmat_spins"):
@@ -303,6 +314,17 @@ def calculation_archive(result, opt, homo, lumo, python_script, use_gpu):
     if result["forces"] is not None and atoms is not None:
         files["forces.csv"] = (forces_table(result["forces"], atoms.get_chemical_symbols()).to_csv(index=False),
                                "analytical forces on each atom (Ha/Bohr)")
+    if result.get("charges") and atoms is not None:
+        files["atomic_charges.csv"] = (analysis.charges_table(result["charges"], atoms.get_chemical_symbols()).to_csv(index=False),
+                                       f"charge of each atom: {', '.join(analysis.CHARGE_METHODS[m] for m in analysis.computed(result['charges']))}")
+    for key, entry in (result.get("localized") or {}).items():
+        stem = f"localized_orbitals/{analysis.file_stem(key)}"
+        files[f"{stem}.csv"] = (analysis.orbitals_table(entry, atoms.get_chemical_symbols()).to_csv(index=False),
+                                f"{analysis.key_name(key)} orbitals: what each one is, its atoms, centre and spread")
+        for spin, coefficients in entry["coefficients"].items():
+            files[f"{stem}_coefficients{'' if spin is None else '_' + spin}.csv"] = (
+                pd.DataFrame(coefficients, columns=range(1, coefficients.shape[1] + 1)).to_csv(index=False),
+                f"their coefficients{'' if spin is None else f' ({spin} electrons)'}: one column per orbital, one row per basis function")
     for key in result["cubes"]:
         files[f"cubes/{open_shell.cube_filename(*key)}"] = (result["cubes"][key], "Gaussian cube file")
     if with_opt:
@@ -359,6 +381,23 @@ def queue(*tasks):
     st.session_state.setdefault("ds_pending", []).extend(tasks)
 
 
+def localize_task():
+    """Localized orbitals with the scheme chosen in their tab."""
+    return {"kind": "localize", "scheme": st.session_state.get("ds_loc_scheme") or DEFAULTS["ds_loc_scheme"],
+            "cores": bool(st.session_state.get("ds_loc_cores"))}
+
+
+def queue_charges():
+    queue(*({"kind": "charges", "method": method} for method in st.session_state.get("ds_charge_methods") or []))
+
+
+def draw_localized(table_key, orbitals):
+    """A row of the table of localized orbitals was selected: show that orbital in the 3D view."""
+    rows = ((st.session_state.get(table_key) or {}).get("selection") or {}).get("rows") or []
+    if rows and rows[0] < len(orbitals):
+        queue({"kind": "cube", "orbital": orbitals[rows[0]]})
+
+
 def queue_run():
     tasks = [{"kind": "optimize"}] if st.session_state.get("ds_task") == TASKS[1] else [{"kind": "run"}]
     also = st.session_state.get("ds_also") or []
@@ -372,6 +411,10 @@ def queue_run():
         tasks.append({"kind": "cube", "orbital": None})
     if "Spin density" in also:
         tasks.append({"kind": "cube", "orbital": open_shell.SPIN_DENSITY})
+    if "Charges" in also:
+        tasks += [{"kind": "charges", "method": method} for method in analysis.CHARGE_METHODS]
+    if "Bonds & lone pairs" in also:
+        tasks.append(localize_task())
     if "PySCF check" in also and has_pyscf_reference(st.session_state.get("ds_xc")):
         tasks.append({"kind": "comparison"})
     queue(*tasks)
@@ -521,16 +564,14 @@ settings = dict(
     max_iterations=int(st.session_state.ds_maxit), ncores=deployment.cores(), use_sao_basis=st.session_state.ds_ao == "SAO",
     dispersion={"method": d3_method(xc_now), "version": d3_damping, "atm": bool(st.session_state.ds_d3_atm)} if d3_on else None,
     charge=charge_now, multiplicity=multiplicity, spin_polarized=spin_polarized, atomic_moments=moments,
-    level_shift=float(st.session_state.ds_level_shift) if open_shell.available() else 0.0,
-    damping=float(st.session_state.ds_damping) if open_shell.available() else 0.0,
+    level_shift=float(st.session_state.ds_level_shift),
+    damping=float(st.session_state.ds_damping),
 )
 if atoms is not None and spin_problem is None:
     try:
         open_shell.check(settings)
     except ValueError as exc:
-        spin_problem = str(exc) if open_shell.available() or not deployment.hosted() else (
-            "Radicals and other open shells need PyFock 0.2.9, which this server does not have yet. "
-            f"[Run the GUI locally]({GUI_GITHUB_URL}) to compute them.")
+        spin_problem = str(exc)
 gpu_wanted = bool(st.session_state.ds_gpu)
 gpu_reason = gpu_status()[1]  # the name of the GPU, where there is one
 if LOCAL:
@@ -574,6 +615,7 @@ def history_row(task, energy_ha, gap_ev, steps, converged, elapsed, ran_on_gpu, 
         "Device": "GPU" if ran_on_gpu else "CPU",
         "|μ| (D)": None,
         "max |F| (Ha/Bohr)": None,
+        "Analysis": None,
     })
     return len(history) - 1
 
@@ -678,6 +720,8 @@ def property_task(task, area):
         for orbital in (homo, lumo):
             property_task({"kind": "cube", "orbital": orbital}, area)
         return
+    if kind == "localize":
+        task = dict(task, scheme=analysis.scheme_for(task["scheme"], len(atoms)))
     if kind == "forces" and not forces_supported(dft):
         area.info("Forces were skipped: they need a converged SCF.")
         return
@@ -716,6 +760,27 @@ def property_task(task, area):
         def save(value):
             result["dipole"] = value
             note_in_history(result, "|μ| (D)", float(np.linalg.norm(value) * AU_TO_DEBYE))
+    elif kind == "charges":
+        method = task["method"]
+        if method in result["charges"]:
+            return
+        label, action = analysis.calculating(task), {"kind": "charges", "method": method}
+        compute = lambda: analysis.calculate_charges(result, method)  # noqa: E731
+
+        def save(value):
+            result["charges"][method] = value
+            note_in_history(result, "Analysis", analysis.summary(result["charges"], result["localized"]))
+    elif kind == "localize":
+        name = analysis.scheme_key(task["scheme"], task["cores"])
+        if name in result["localized"]:
+            return
+        label, action = analysis.calculating(task), {}
+        compute = lambda: analysis.localize(result, task["scheme"], task["cores"])  # noqa: E731
+
+        def save(value):
+            result["localized"][name] = value
+            action.update(analysis.localize_action(value))
+            note_in_history(result, "Analysis", analysis.summary(result["charges"], result["localized"]))
     elif kind == "comparison":
         if result["comparison"] is not None:
             return
@@ -753,6 +818,8 @@ def local_submit(pending):
         task = {k: v for k, v in task.items() if k != "auto"}
         if task["kind"] in ("cube", "homo_lumo"):
             task["resolution"] = int(st.session_state.ds_res)
+        if task["kind"] == "localize" and atoms is not None:
+            task["scheme"] = analysis.scheme_for(task["scheme"], len(atoms))
         tasks.append(task)
     if main is not None:
         if atoms is None:
@@ -887,8 +954,11 @@ with guide_col:
             "**2 · Method** — choose a functional and a basis set; add D3 dispersion; ⚙ holds the finer settings.  \n"
             "**3 · Run** — a single point, or a geometry optimization; optionally tick properties to compute in the same run.  \n"
             "**4 · Explore** — results are in the tabs; forces, the dipole, orbitals, the spin density and the optimization path appear "
-            "in the 3D view, whose buttons switch layers, surfaces, styles and frames.  \n\n"
-            "Hover over any ⓘ for an explanation, and open **Learn** for the theory behind each step."
+            "in the 3D view, whose buttons switch layers, surfaces, styles and frames.  \n"
+            "**5 · Analyse** — **Charges** shows how the electrons are shared among the atoms, **Bonds & lone pairs** turns the orbitals "
+            "into chemical bonds. Both use the finished run and take seconds.  \n\n"
+            "Hover over any ⓘ for an explanation, and open **Learn** for the theory behind each step. "
+            f"More: [PyFock documentation]({DOCS_URL}) · [PyFock website]({WEBSITE_URL})"
             + ("\n\n**Projects** — every calculation is saved in the open project, one numbered run folder each, and "
                "runs in the background (the sidebar shows the queue). Results come back whenever the page has a run's "
                "structure and settings; **History** lists all runs, **Data** their files." if LOCAL else "")
@@ -929,7 +999,7 @@ else:
     opt = st.session_state.get("ds_opt")
 dft = result["dft"] if result else None
 homo, lumo = open_shell.frontier(dft) if dft is not None else (None, None)
-orbital_labels = open_shell.tags(dft) if dft is not None else {}
+orbital_labels = {**open_shell.tags(dft), **analysis.labels(result.get("localized"))} if dft is not None else {}
 polarized = dft is not None and open_shell.is_polarized(dft)
 found_multiplicity = open_shell.found_multiplicity(dft) if dft is not None else None
 trajectory_shown = opt is not None and atoms is not None and opt["final_xyz"] == molecule_xyz
@@ -946,6 +1016,34 @@ def force_arrows(positions, forces, scale, prefix="F"):
             labels.append({"pos": end + force / norm * 0.35, "text": f"{prefix}{index + 1}", "size": 15})
     return {"arrows": arrows, "labels": labels}
 
+
+def charge_layer(charges, method):
+    """The charge of every atom, written on it."""
+    values = charges[method]["charges"]
+    return {"id": "charges", "label": "Charges", "visible": len(values) <= LABELLED_ATOMS, "group": "numbers",
+            "labels": [{"pos": position, "text": analysis.signed(value), "atom": index, "chip": True, "size": 12,
+                        "color": CHARGE_CHIPS[0 if abs(value) < 0.005 else -1 if value < 0 else 1]}
+                       for index, (position, value) in enumerate(zip(atoms.positions, values))]}
+
+
+def viewer_surfaces(result, focus):
+    """The surfaces to put into the 3D view: the latest ones that are small enough together, and always the one in focus."""
+    order = result["cube_order"]
+    kept, points = [], 0
+    for key in ([focus] if focus in order else []) + [k for k in reversed(order) if k != focus]:
+        points += int(key[1]) ** 3
+        if len(kept) >= MAX_VIEWER_SURFACES and points > MAX_VIEWER_POINTS:
+            break
+        kept.append(key)
+    return [key for key in order if key in kept]
+
+
+# The charges and the localized orbitals that the page shows: the ones chosen in their tabs, if they were computed.
+charge_methods = analysis.computed((result or {}).get("charges"))
+charge_method = next((m for m in (st.session_state.ds_charge_view, *charge_methods) if m in charge_methods), None)
+localization_scheme = analysis.scheme_for(st.session_state.ds_loc_scheme, 0 if atoms is None else len(atoms))
+localization_key = analysis.scheme_key(localization_scheme, st.session_state.ds_loc_cores)
+localization = ((result or {}).get("localized") or {}).get(localization_key)
 
 with view_col:
     if atoms is None:
@@ -984,11 +1082,17 @@ with view_col:
                 arrows.append({"start": center, "end": center + vector, "radius": 0.08, "color": "#f2a541"})
                 labels.append({"pos": center + vector * (1 + 0.45 / np.linalg.norm(vector)), "text": "μ", "size": 22, "color": "#f2a541"})
             layers.append({"id": "dipole", "label": "Dipole", "arrows": arrows, "labels": labels})
+        if charge_method is not None:
+            layers.append(charge_layer(result["charges"], charge_method))
+        if localization is not None:
+            layers.append({"id": "centres", "label": "Orbital centres", "group": "numbers",
+                           "labels": [{"pos": centre, "text": text, "chip": True, "size": 12, "color": CENTRE_CHIP}
+                                      for centre, text in analysis.centre_labels(localization)]})
         if result is not None and result["cube_order"]:
-            shown = result["cube_order"][-MAX_VIEWER_SURFACES:]
+            focus = tuple(result["focus"]) if result.get("focus") else None
+            shown = viewer_surfaces(result, focus)
             surfaces = [{"name": surface_name(k, orbital_labels), "cube_text": result["cubes"][k], "signed": k[0] is not None,
                          "isovalue": mol_viewer.SPIN_DENSITY_ISO if k[0] == open_shell.SPIN_DENSITY else None} for k in shown]
-            focus = tuple(result["focus"]) if result.get("focus") else None
             active = shown.index(focus) if focus in shown else -1
         try:
             mol_viewer.scene(
@@ -1047,7 +1151,7 @@ with work_col:
         st.markdown("##### 1 · Molecule")
         pick, edit, upload, search = st.columns([5, 1, 1, 1], vertical_alignment="bottom")
         pick.markdown('<span id="ds-mol-row"></span>', unsafe_allow_html=True)
-        pick.selectbox("Molecule", molecule_choices, key="ds_molecule", on_change=_store, args=("ds_molecule",),
+        pick.selectbox("Molecule", EXAMPLE_MOLECULE_CHOICES, key="ds_molecule", on_change=_store, args=("ds_molecule",),
                        label_visibility="collapsed", help="Example molecules (the last ones are ions, radicals and other open shells); Custom holds your own structure (pasted, uploaded, imported, edited or optimized).")
         with edit.popover("", icon=":material/edit:", help="Edit the XYZ coordinates", use_container_width=True):
             st.text_area("XYZ coordinates", key=XYZ_KEY, height=220, on_change=_store, args=(XYZ_KEY,),
@@ -1092,7 +1196,7 @@ with work_col:
                  "of electrons, a doublet for an odd one, and the ground state of a single atom. **Singlet, spin-polarized** lets the "
                  "α and β orbitals of a singlet differ, for stretched bonds and antiferromagnetic coupling (give starting moments). "
                  "**Found by the SCF** leaves the number of unpaired electrons free. Everything but a closed-shell singlet runs with "
-                 "separate α and β orbitals (UKS or UHF)." if open_shell.available() else open_shell.NEEDS)
+                 "separate α and β orbitals (UKS or UHF).")
         if spin_polarized:
             st.text_input(
                 "Starting moments (optional)", key=MOMENTS_KEY, on_change=_store, args=(MOMENTS_KEY,),
@@ -1150,15 +1254,14 @@ with work_col:
             st.number_input("Max iterations", min_value=1, max_value=deployment.limit("scf_iterations"), key="ds_maxit",
                             on_change=_store, args=("ds_maxit",))
             st.number_input("Level shift (Ha)", min_value=0.0, max_value=2.0, step=0.1, format="%.2f", key="ds_level_shift",
-                            on_change=_store, args=("ds_level_shift",), disabled=not open_shell.available(),
+                            on_change=_store, args=("ds_level_shift",),
                             help="Raises the empty orbitals while the SCF iterates, which stops oscillations when the gap is small, as in "
                                  "transition metals and many open shells. Try 0.3 when an SCF does not converge. The converged energy does "
-                                 "not contain it." if open_shell.available() else "Needs PyFock 0.2.9 or newer.")
+                                 "not contain it.")
             st.number_input("Damping", min_value=0.0, max_value=0.9, step=0.1, format="%.2f", key="ds_damping",
-                            on_change=_store, args=("ds_damping",), disabled=not open_shell.available(),
+                            on_change=_store, args=("ds_damping",),
                             help="Fraction of the previous density that is mixed into the new one until the energy changes by less than "
-                                 "1e-3 Ha. Try 0.3 when an SCF oscillates. It does not change the converged energy."
-                                 if open_shell.available() else "Needs PyFock 0.2.9 or newer.")
+                                 "1e-3 Ha. Try 0.3 when an SCF oscillates. It does not change the converged energy.")
             st.markdown("**D3 dispersion**")
             st.radio("Damping", list(D3_DAMPING_LABELS), key="ds_d3_damping", on_change=_store, args=("ds_d3_damping",),
                      format_func=lambda v: D3_DAMPING_LABELS[v] + ("" if v in d3_choices else " (no parameters)"),
@@ -1218,7 +1321,8 @@ with work_col:
                           f"basis functions; [run the GUI locally]({GUI_GITHUB_URL}) for longer optimizations." if deployment.hosted() else ""))
             if multiplicity is None:
                 st.caption("The SCF finds the multiplicity for the starting structure, and every step of the path keeps it.")
-        also_choices = ["Forces", "Dipole", "HOMO & LUMO", "Density", *(["Spin density"] if spin_polarized else []), "PySCF check"]
+        also_choices = ["Forces", "Dipole", "HOMO & LUMO", "Density", *(["Spin density"] if spin_polarized else []),
+                        "Charges", "Bonds & lone pairs", "PySCF check"]
         st.session_state.ds_also = [item for item in st.session_state.ds_also or [] if item in also_choices]
         st.pills("Then compute at the optimized structure" if optimizing else "Also compute after the SCF", also_choices,
                  selection_mode="multi", key="ds_also", on_change=_store, args=("ds_also",),
@@ -1243,13 +1347,15 @@ with work_col:
                            "running it again asks first and never overwrites it.")
 
     # ------------------------------------------------------------ results
-    tabs = st.tabs([":material/insights: Summary", ":material/route: Optimization", ":material/stacked_line_chart: Orbitals",
-                    ":material/swap_vert: Spin", ":material/trending_down: Convergence", ":material/arrow_outward: Forces", ":material/north_east: Dipole",
-                    ":material/balance: Benchmark", ":material/description: Data", ":material/history: History",
-                    ":material/school: Learn"])
+    (summary_tab, optimization_tab, orbitals_tab, bonds_tab, charges_tab, spin_tab, convergence_tab, forces_tab, dipole_tab,
+     benchmark_tab, data_tab, history_tab, learn_tab) = st.tabs([
+        ":material/insights: Summary", ":material/route: Optimization", ":material/stacked_line_chart: Orbitals",
+        ":material/join_inner: Bonds & lone pairs", ":material/add_circle: Charges", ":material/swap_vert: Spin",
+        ":material/trending_down: Convergence", ":material/arrow_outward: Forces", ":material/north_east: Dipole",
+        ":material/balance: Benchmark", ":material/description: Data", ":material/history: History", ":material/school: Learn"])
     need_run = "Run the SCF to see this. Everything here uses the saved result, so changing plots never repeats the SCF."
 
-    with tabs[0]:  # Summary
+    with summary_tab:
         if result is None:
             st.info(need_run)
         else:
@@ -1329,7 +1435,7 @@ with work_col:
                            + (f" · PyFock {result['pyfock_version']}" if result.get("pyfock_version") else "")
                            + f" · `{result['path'].name}` (files under **Data**)")
 
-    with tabs[1]:  # Optimization
+    with optimization_tab:
         if opt is None:
             st.info("Choose **Optimize geometry** under *3 · Run* to relax the structure. Every cycle computes the energy and "
                     "the forces with PyFock; an ASE optimizer moves the atoms until the largest force drops below the target. "
@@ -1351,7 +1457,7 @@ with work_col:
             if opt.get("gpu_requested") and not opt.get("ran_on_gpu"):
                 st.caption(f":material/memory: The optimization ran on the **CPU** ({cpu_reason(opt['settings']) or 'the GPU could not be used'}); "
                            "the script below asks for the GPU.")
-            metrics = st.columns(4)
+            metrics = st.columns(2) + st.columns(2)  # two rows: four in one are cut off beside the 3D view
             metrics[0].metric("Final energy", f"{last['Energy (eV)']:.6f} eV")
             metrics[1].metric("Energy change", f"{(last['Energy (eV)'] - records.iloc[0]['Energy (eV)']) * 1000:.2f} meV",
                               help="Final minus starting energy: how much the relaxation lowered the energy.")
@@ -1366,7 +1472,10 @@ with work_col:
                                         line=dict(color="#4c78a8", width=2)), secondary_y=False)
             figure.add_trace(go.Scatter(x=records["Cycle"], y=records["Maximum Force (eV/Å)"], mode="lines+markers", name="Max force",
                                         line=dict(color="#e45756", width=2)), secondary_y=True)
-            figure.add_hline(y=target, line_dash="dot", line_color="#54a24b", annotation_text="force target", secondary_y=True)
+            figure.add_hline(y=target, line_dash="dot", line_color="#54a24b", secondary_y=True)
+            # add_hline would tie its label to the energy axis, which then stretches to 0 eV; a log axis places labels by exponent.
+            figure.add_annotation(text="force target", x=1, xref="x domain", xanchor="right", y=math.log10(target), yref="y2",
+                                  yanchor="bottom", showarrow=False)
             figure.update_xaxes(title_text="Cycle", dtick=1)
             figure.update_yaxes(title_text="Energy (eV)", secondary_y=False)
             figure.update_yaxes(title_text="Max force (eV/Å)", secondary_y=True, type="log")
@@ -1417,7 +1526,7 @@ with work_col:
             with st.expander("PyFock output"):
                 st.code(strip_ansi(opt["pyfock_log"]) or "No PyFock output was captured.")
 
-    with tabs[2]:  # Orbitals
+    with orbitals_tab:
         if result is None:
             st.info(need_run)
         else:
@@ -1445,9 +1554,19 @@ with work_col:
                 colors = ["#ff4b4b" if name == selected else "#4c78a8" if occ > 1e-8 else "#9aa0a6" for name, occ in zip(names, filled)]
                 symbol = open_shell.SYMBOLS.get(spin, "")
                 diagram.add_trace(go.Scatter(
-                    x=xs, y=levels, mode="markers", customdata=names, text=[f"{symbol} MO {i}".strip() for i in range(count)],
+                    x=xs, y=levels, mode="markers", hoverinfo="skip",
                     marker=dict(symbol="line-ew-open", size=size, color=colors,
                                 line=dict(width=[5 if name == selected else 3 for name in names], color=colors)),
+                    unselected=dict(marker=dict(opacity=1)),
+                ))
+                # Plotly counts a click anywhere within a marker's size as a hit and keeps the last such point, so the wide
+                # markers above would give a neighbouring level. Small invisible ones along each level take the click instead.
+                offsets = np.linspace(-0.2, 0.2, 7) * size / 36
+                diagram.add_trace(go.Scatter(
+                    x=(xs[:, None] + offsets).ravel(), y=np.repeat(levels, len(offsets)), mode="markers",
+                    customdata=np.repeat(names, len(offsets)).tolist(),
+                    text=np.repeat([f"{symbol} MO {i}".strip() for i in range(count)], len(offsets)).tolist(),
+                    marker=dict(size=2, opacity=0), selected=dict(marker=dict(opacity=0)), unselected=dict(marker=dict(opacity=0)),
                     hovertemplate="%{text} · %{y:.3f} eV<extra></extra>",
                 ))
                 if spin is not None:
@@ -1485,6 +1604,8 @@ with work_col:
                 buttons[3].button("Spin density", icon=":material/swap_vert:", use_container_width=True, key="ds_spin_density_orbitals",
                                   on_click=queue, args=({"kind": "cube", "orbital": open_shell.SPIN_DENSITY},))
             st.caption("Surfaces open in the 3D view, whose menu switches between them; its iso and opacity sliders update instantly.")
+            st.caption("These orbitals usually spread over the whole molecule. **Bonds & lone pairs** turns the occupied ones into orbitals "
+                       "that sit on single bonds and atoms.")
             if result["cube_order"]:
                 st.markdown("**Generated surfaces**")
                 for key in reversed(result["cube_order"]):
@@ -1513,13 +1634,150 @@ with work_col:
                     st.download_button("Orbital energies (CSV)", mo_table.to_csv(index=False), "orbital_energies.csv", "text/csv",
                                        icon=":material/download:")
 
-    with tabs[3]:  # Spin
+    with bonds_tab:
+        if result is None:
+            st.info(need_run)
+        else:
+            symbols = atoms.get_chemical_symbols()
+            st.markdown("The orbitals of an SCF spread over the whole molecule. Mixing the occupied ones with each other gives **localized "
+                        "orbitals**, which look like the bonds and lone pairs of a Lewis structure. The energy and the density stay exactly the same.")
+            st.radio("How to localize", list(analysis.SCHEMES), key="ds_loc_scheme", on_change=_store, args=("ds_loc_scheme",),
+                     format_func=analysis.SCHEMES.get, captions=list(analysis.SCHEME_INFO.values()))
+            st.toggle("Include the core orbitals", key="ds_loc_cores", on_change=_store, args=("ds_loc_cores",),
+                      help="The innermost electrons of every atom take no part in bonding, so they are left out. Included, they are listed as "
+                           "cores of their atoms.")
+            note = analysis.scheme_note(st.session_state.ds_loc_scheme, st.session_state.ds_loc_cores, list(numbers))
+            if note:
+                st.caption(f":orange[{note}]")
+            if localization is None:
+                st.button("Find bonds and lone pairs", icon=":material/join_inner:", type="primary", key="ds_localize",
+                          on_click=lambda: queue(localize_task()), help="Uses the finished SCF; takes seconds for small molecules.")
+                others = [key for key in result.get("localized") or {}]
+                if others:
+                    st.caption("Already computed: " + ", ".join(analysis.key_name(key) for key in others) + ". Choose it above to see it again.")
+            else:
+                if not localization["converged"]:
+                    st.warning("The localization did not converge, so these orbitals are not fully localized. "
+                               + ("Leave the core orbitals out, or try another scheme." if localization["cores"] else "Try another scheme."),
+                               icon=":material/warning:")
+                found = analysis.counts(localization)
+                titles = {"bond": "Bonds", "lone pair": "Lone pairs", "unpaired electron": "Unpaired", "delocalized": "Delocalized", "core": "Cores"}
+                for column, (kind, count) in zip(st.columns(max(len(found), 3)), found.items()):
+                    column.metric(titles[kind], count)
+                if polarized:
+                    st.caption("α and β electrons are localized separately, so each orbital holds **one** electron: a normal bond appears once "
+                               "for α and once for β.")
+                else:
+                    st.caption("Each orbital holds two electrons. A double bond counts as two bonds, a triple bond as three.")
+                order = [analysis.orbital_id(localization_key, o["spin"], o["number"]) for o in analysis.ordered(localization)]
+                table = analysis.orbitals_table(localization, symbols)
+                table_key = f"ds_loc_table_{result['run']['id'] if LOCAL else result.get('history_row')}_{localization_key}"
+                st.dataframe(table[[c for c in table.columns if not c.startswith("Centre")]], hide_index=True, use_container_width=True, key=table_key,
+                             on_select=lambda: draw_localized(table_key, order), selection_mode="single-row",
+                             column_config={
+                                 "Orbital": st.column_config.NumberColumn("No.", width="small", help="The number at its centre in the 3D view."),
+                                 "On atoms": st.column_config.TextColumn(help="How much of the orbital sits on each atom (Mulliken populations)."),
+                                 "Spread (Bohr²)": st.column_config.NumberColumn(format="%.2f", help="How far the orbital reaches from its centre: "
+                                                                                                    "small is compact.")})
+                st.caption("**Select a row** to draw that orbital in the 3D view. Its button **Orbital centres** shows where each one sits, with "
+                           "the numbers of this table" + (" (α electrons)." if polarized else "."))
+                to_draw = [name for name, o in zip(order, analysis.ordered(localization)) if o["type"] != "core"][:MAX_LOCALIZED_CUBES]
+                buttons = st.columns(2)
+                buttons[0].button(f"Draw all {len(to_draw)}", icon=":material/blur_on:", use_container_width=True, key="ds_loc_draw_all",
+                                  on_click=lambda: queue(*({"kind": "cube", "orbital": name} for name in reversed(to_draw))), disabled=not to_draw,
+                                  help="Computes a surface for every orbital but the cores, at the cube resolution chosen under Orbitals. "
+                                       "The menu of the 3D view switches between them.")
+                stem = analysis.file_stem(localization_key)
+                if LOCAL:
+                    with buttons[1]:
+                        local_mode.file_buttons(result["path"] / "localized_orbitals" / f"{stem}.csv", "localized_csv", columns=[st.container()])
+                else:
+                    buttons[1].download_button("Table (CSV)", table.to_csv(index=False), f"localized_orbitals_{stem}.csv", "text/csv",
+                                               icon=":material/download:", use_container_width=True)
+            with st.expander("What the three schemes do"):
+                st.markdown("The density does not change when the occupied orbitals are mixed by an orthogonal matrix, so there are many equally "
+                            "valid sets of orbitals. Each scheme picks the one that is most localized by its own measure:")
+                st.latex(r"\text{Pipek–Mezey: } \max \sum_i\sum_A \left(Q_A^{ii}\right)^2 \qquad \text{Boys: } \min \sum_i \langle \phi_i|\,|\mathbf r-\mathbf r_i|^2|\phi_i\rangle \qquad \text{Edmiston–Ruedenberg: } \max \sum_i (ii|ii)")
+                st.markdown("$Q_A^{ii}$ is the Mulliken population of orbital *i* on atom A, $\\mathbf r_i$ the centre of the orbital, and $(ii|ii)$ its "
+                            "electron repulsion with itself.\n"
+                            "- **σ** bonds are symmetric around the line between the atoms, **π** bonds have a node along it, and **bent** bonds "
+                            "are mixtures: Boys turns a double bond into two of them.\n"
+                            "- Localized orbitals have no orbital energies of their own, and the number of bonds found is not a measured bond order.\n"
+                            "- In an aromatic ring no single Lewis structure is right: the π electrons stay **delocalized** over several atoms, or "
+                            "the scheme picks one of several equivalent patterns.")
+                st.markdown(f"[Localized orbitals in the PyFock documentation]({DOCS_URL}/{analysis.LOCALIZATION_GUIDE})")
+
+    with charges_tab:
+        if result is None:
+            st.info(need_run)
+        else:
+            symbols = atoms.get_chemical_symbols()
+            st.markdown("Atomic charges say which atoms have more or fewer electrons than a neutral atom. There is no unique way to divide the "
+                        "electrons among the atoms, so compare charges only within **one** method.")
+            missing_methods = [m for m in analysis.CHARGE_METHODS if m not in charge_methods]
+            if charge_method is None:
+                st.pills("Methods", list(analysis.CHARGE_METHODS), selection_mode="multi", key="ds_charge_methods", on_change=_store,
+                         args=("ds_charge_methods",), format_func=analysis.CHARGE_METHODS.get, help="With several methods you can compare them side by side.")
+                st.button("Compute charges", icon=":material/add_circle:", type="primary", key="ds_compute_charges",
+                          on_click=queue_charges, disabled=not st.session_state.ds_charge_methods, help="Uses the finished SCF; takes seconds for small molecules.")
+            else:
+                for column, method in zip(st.columns(3), missing_methods):
+                    column.button(f"Add {analysis.CHARGE_METHODS[method]}", icon=":material/add:", use_container_width=True, key=f"ds_add_charges_{method}",
+                                  on_click=queue, args=({"kind": "charges", "method": method},), help=analysis.CHARGE_INFO[method])
+                if len(charge_methods) > 1:
+                    st.session_state.ds_charge_view = charge_method
+                    st.radio("Show in the chart and the 3D view", charge_methods, key="ds_charge_view", on_change=_store, args=("ds_charge_view",),
+                             format_func=analysis.CHARGE_METHODS.get, horizontal=True)
+                name, entry = analysis.CHARGE_METHODS[charge_method], result["charges"][charge_method]
+                values = np.asarray(entry["charges"])
+                names = [f"{symbol}{i + 1}" for i, symbol in enumerate(symbols)]
+                st.caption(f"**{name}:** {analysis.CHARGE_INFO[charge_method]}")
+                if charge_method in analysis.BASIS_SENSITIVE and result["settings"]["basis_set"] in analysis.LARGE_BASIS_SETS:
+                    st.caption(f":orange[{name} charges become unreliable in large or diffuse basis sets such as {result['settings']['basis_set']}. "
+                               "Trust Bader charges here, or use a smaller basis set.]")
+                if np.abs(values).max() < 0.005:
+                    st.markdown("All atoms are **neutral** within 0.005 e.")
+                else:
+                    st.markdown(f"Most negative: {analysis.extreme(values, names, -1)} · most positive: {analysis.extreme(values, names, 1)}")
+                bars = go.Figure(go.Bar(x=names, y=values, marker_color=[NEGATIVE_CHARGE if v < 0 else POSITIVE_CHARGE for v in values],
+                                        hovertemplate="%{x}: %{y:+.3f} e<extra>" + name + "</extra>"))
+                bars.add_hline(y=0, line_width=1, line_color="#9aa0a6")
+                bars.update_layout(height=250, margin=dict(l=10, r=10, t=10, b=10), yaxis_title=f"{name} charge (e)", bargap=0.45,
+                                   xaxis=dict(type="category"))
+                st.plotly_chart(bars, use_container_width=True, key="ds_charge_plot")
+                st.caption(f"Red: electron-rich (negative) · blue: electron-poor (positive). The **Charges** button of the 3D view writes them on the atoms. "
+                           f"They add up to {analysis.signed(values.sum())} e; the molecule's charge is {int(result['settings'].get('charge') or 0):+d}.".replace("+0.", "0."))
+                if entry["unassigned_electrons"]:
+                    st.caption(f":orange[{entry['unassigned_electrons']:.2f} electrons lie around a density maximum between the atoms and belong to no "
+                               "atom, so these charges do not add up to the molecule's charge.]")
+                table = analysis.charges_table(result["charges"], symbols)
+                st.dataframe(table.style.format({column: "{:+.4f}" for column in table.columns if column != "Atom"}),
+                             hide_index=True, use_container_width=True)
+                if LOCAL:
+                    local_mode.file_buttons(result["path"] / "atomic_charges.csv", "charges_csv")
+                else:
+                    st.download_button("Charges (CSV)", table.to_csv(index=False), "atomic_charges.csv", "text/csv", icon=":material/download:")
+                if polarized:
+                    st.caption("The spin populations are the unpaired electrons on every atom, with the same division of the electrons.")
+            with st.expander("Which charges should I use?"):
+                st.markdown("| Method | Good for | Watch out |\n|---|---|---|\n"
+                            "| **Mulliken** | quick trends in one small basis set | changes strongly with the basis set |\n"
+                            "| **Löwdin** | comparing with published Löwdin charges | also depends on the basis set |\n"
+                            "| **Bader** | values that hardly depend on the basis set, ionic bonds | larger than the others; needs a density grid |")
+                st.markdown("Compare the same method, functional and basis set across molecules. Look at trends and signs rather than at single numbers.")
+                st.latex(r"q_A = Z_A - \sum_{\mu\in A}(\mathbf{DS})_{\mu\mu} \quad \text{(Mulliken)}")
+                st.latex(r"q_A = Z_A - \sum_{\mu\in A}(\mathbf{S}^{1/2}\mathbf{D}\,\mathbf{S}^{1/2})_{\mu\mu} \quad \text{(Löwdin)}")
+                st.latex(r"q_A = Z_A - \int_{\Omega_A}\rho(\mathbf r)\,d^3r \quad \text{(Bader)}")
+                st.markdown("$Z_A$ is the nuclear charge (less the electrons that an effective core potential replaces), **D** the density matrix and **S** the "
+                            "overlap matrix. Bader's region $\\Omega_A$ is the part of space whose density rises toward atom A.")
+                st.markdown(f"[Atomic charges in the PyFock documentation]({DOCS_URL}/{analysis.CHARGES_GUIDE})")
+
+    with spin_tab:
         if result is None:
             st.info(need_run)
         elif not polarized:
             st.info("This is a closed shell: every orbital holds one α and one β electron, so there is no spin density. For a radical, "
-                    "a triplet or another open shell, set the charge and the **Spin state** under *1 · Molecule*."
-                    if open_shell.available() else f"This is a closed shell. {open_shell.NEEDS}")
+                    "a triplet or another open shell, set the charge and the **Spin state** under *1 · Molecule*.")
         else:
             spin_metrics(st.columns([1.6, 1, 1]), dft, result["settings"])
             ideal = open_shell.ideal_spin_square(found_multiplicity)
@@ -1576,7 +1834,7 @@ with work_col:
                             r"The **spin density** $\rho_s$ is positive where α and negative where β electrons prevail, and $M_A$, the spin "
                             "population, is the part of it that belongs to atom A.")
 
-    with tabs[4]:  # Convergence
+    with convergence_tab:
         if result is None:
             st.info(need_run)
         else:
@@ -1601,7 +1859,7 @@ with work_col:
             with st.expander("Iteration table"):
                 st.dataframe(scf_data, use_container_width=True, hide_index=True)
 
-    with tabs[5]:  # Forces
+    with forces_tab:
         if result is None:
             st.info(need_run)
         elif result["forces"] is None:
@@ -1631,7 +1889,7 @@ with work_col:
                 st.latex(r"\mathbf{F}_A = -\nabla_{\mathbf{R}_A} E_{\mathrm{tot}}, \qquad F_{A\alpha} = -\frac{\partial E_{\mathrm{tot}}}{\partial R_{A\alpha}},\quad \alpha\in\{x,y,z\}")
                 st.markdown("The force on atom **A** is the negative derivative of the total energy with respect to its position **Rₐ**. It points toward decreasing energy. PyFock evaluates analytical derivatives from the saved, converged SCF result, including the basis-motion (Pulay) terms. Forces are reported in **Hartree/Bohr**.")
 
-    with tabs[6]:  # Dipole
+    with dipole_tab:
         if result is None:
             st.info(need_run)
         elif result["dipole"] is None:
@@ -1653,7 +1911,7 @@ with work_col:
                 st.markdown("In atomic units, the dipole is the nuclear contribution minus the electronic contribution. **Zₐ** is the nuclear charge (the effective ionic charge when using an ECP), **Rₐ** is the nuclear position, and **ρ** is the electron number density. **D** is the saved density matrix and **χᵢ** are the atomic basis functions; PyFock evaluates their position integrals without rerunning SCF. Coordinates are measured from the XYZ origin, in Bohr.")
                 st.latex(r"1\ e a_0 = 2.541746473\ \mathrm{Debye}, \qquad |\boldsymbol{\mu}|=\sqrt{\mu_x^2+\mu_y^2+\mu_z^2}")
 
-    with tabs[7]:  # Benchmark
+    with benchmark_tab:
         if result is None:
             st.info(need_run)
         elif result["comparison"] is None:
@@ -1679,7 +1937,7 @@ with work_col:
                 st.caption("An open shell can have several SCF solutions, for example with an unpaired electron in another orbital. PySCF starts from "
                            "PyFock's multiplicity and spin populations, but it can still end in another solution, which then has another energy.")
 
-    with tabs[8]:  # Data
+    with data_tab:
         if result is None:
             st.info(need_run)
         elif LOCAL:
@@ -1706,12 +1964,14 @@ with work_col:
             folder, archive, archived = calculation_archive(result, opt, homo, lumo, python_script, gpu_wanted)
             extras = [name for name, present in (
                 ("forces", "forces.csv" in archived),
+                ("atomic charges", "atomic_charges.csv" in archived),
+                ("localized orbitals", any(n.startswith("localized_orbitals/") for n in archived)),
                 (f"{sum(n.startswith('cubes/') for n in archived)} cube files", any(n.startswith("cubes/") for n in archived)),
                 ("the geometry optimization", any(n.startswith("optimization/") for n in archived))) if present]
             st.download_button("Download everything (ZIP)", archive, f"{folder}.zip", "application/zip", type="primary",
                                icon=":material/folder_zip:", use_container_width=True,
                                help="One folder with every file below, a README listing them, and anything else computed so far: "
-                                    "forces, cube files and the geometry optimization that led to this structure.")
+                                    "forces, charges, localized orbitals, cube files and the geometry optimization that led to this structure.")
             st.caption("input.py · output.txt · structure.xyz · results.json · density matrix · orbital energies"
                        + (" · atomic populations" if polarized else "")
                        + (f" · {' · '.join(extras)}" if extras else "") + " · README.txt")
@@ -1737,7 +1997,7 @@ with work_col:
             with st.expander("Density matrix (α + β)" if polarized else "Density matrix"):
                 st.dataframe(pd.DataFrame(result["dmat"]), use_container_width=True)
 
-    with tabs[9]:  # History
+    with history_tab:
         history = st.session_state.get("ds_history", [])
         if LOCAL:
             frame = local_mode.runs_table(runs, HARTREE_IN["kcal/mol"])
@@ -1771,7 +2031,7 @@ with work_col:
             row[1].button("Clear history", icon=":material/delete:", use_container_width=True,
                           on_click=lambda: st.session_state.update(ds_history=[]))
 
-    with tabs[10]:  # Learn
+    with learn_tab:
         family, rung, about = FUNCTIONAL_INFO[xc_now]
         st.markdown("#### The self-consistent field (SCF) cycle")
         st.markdown(
@@ -1796,7 +2056,19 @@ with work_col:
                     "- A **broken-symmetry singlet** has α and β electrons in different places, as in a stretched H₂, which a closed shell describes badly.\n"
                     "- When the multiplicity is not known, compare the energies of the possible ones, or let the SCF find it.")
         st.caption("Examples: Oxygen (triplet), Methyl radical, Allyl radical, Water cation, Chromium oxide (its multiplicity is found by the SCF) and "
-                   "Stretched hydrogen (broken symmetry)." if open_shell.available() else open_shell.NEEDS)
+                   "Stretched hydrogen (broken symmetry).")
+        st.markdown("#### Atomic charges")
+        st.markdown("The electron density belongs to the whole molecule; a charge per atom needs a rule that divides it. **Mulliken** and **Löwdin** "
+                    "divide it by basis functions, which is fast but depends on the basis set. **Bader** (QTAIM) divides space at the surfaces where "
+                    "the density between the atoms is lowest, so only the density itself matters:")
+        st.latex(r"q_A = Z_A - \int_{\Omega_A}\rho(\mathbf r)\,d^3r, \qquad \nabla\rho\cdot\mathbf n = 0 \ \text{on the surface of } \Omega_A")
+        st.caption("Try Water, Formic Acid or AgCl, and compare the three methods under **Charges**.")
+        st.markdown("#### Bonds and lone pairs: localized orbitals")
+        st.markdown("The occupied orbitals can be mixed by any orthogonal matrix **U** without changing the density or the energy. Localization picks "
+                    "the mixture whose orbitals are as compact as possible, and these look like the lines and dots of a Lewis structure:")
+        st.latex(r"\tilde\phi_i(\mathbf r) = \sum_{j}^{\mathrm{occ}} \phi_j(\mathbf r)\,U_{ji}, \qquad \mathbf U^{\mathsf T}\mathbf U = \mathbf 1")
+        st.caption("Try Water (two bonds, two lone pairs), Acetone (the C=O double bond with Pipek–Mezey and with Boys) or Benzene (delocalized π electrons) "
+                   "under **Bonds & lone pairs**.")
         st.markdown("#### Jacob's ladder of functionals")
         ladder = [("LDA", "density ρ"), ("GGA", "ρ and its gradient ∇ρ"), ("meta-GGA", "ρ, ∇ρ and kinetic energy density τ"),
                   ("Hybrid", "… plus a share of exact exchange"), ("Double hybrid, RPA", "… plus virtual orbitals")]
@@ -1841,6 +2113,6 @@ with work_col:
                     "forces in Hartree/Bohr (1 Ha/Bohr = 51.42 eV/Å); the optimizer works in eV and Å, as ASE does.")
 
 st.divider()
-st.caption(f"PyFock GUI · DFT using PyFock · PyFock {__import__('pyfock').__version__}")
+st.caption(f"PyFock GUI · DFT using PyFock · PyFock {__import__('pyfock').__version__} · [Website]({WEBSITE_URL}) · [Documentation]({DOCS_URL})")
 if LOCAL:
     local_mode.save_page_state(project)  # reopening the project brings back this structure and these settings

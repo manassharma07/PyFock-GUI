@@ -20,6 +20,7 @@ os.chdir(ROOT)
 import numba_kernel_cache  # noqa: E402, F401  (as on every page: before anything imports numba)
 from streamlit.testing.v1 import AppTest  # noqa: E402
 
+import analysis  # noqa: E402
 import open_shell  # noqa: E402
 from calculation_workflow import functional_needs  # noqa: E402
 from dft_options import EMBEDDING_FUNCTIONALS, XC_FUNCTIONALS, default_auxbasis  # noqa: E402
@@ -115,6 +116,37 @@ def spin(molecule, basis, xc, iterations=50, level_shift=0.0, cubes=True, **opti
         return problems(at) or ["SCF produced no result"]
     if not open_shell.is_polarized(at.session_state["ds_result"]["dft"]):
         return ["the calculation was not spin-polarized"]
+    return problems(at)
+
+
+def analyse(molecule, basis, xc="PBE", ao="SAO", cores=(False, True)):
+    """Atomic charges, then the localized orbitals of every scheme from the "Bonds & lone pairs" tab, drawn."""
+    at = page("Home.py")
+    home_setup(at, molecule, basis, xc, ao)
+    widget(at, "number_input", "Max iterations").set_value(50)
+    widget(at, "button_group", "Also compute after the SCF").set_value(["Charges"])
+    at.run()
+    widget(at, "button", "Run SCF").click()
+    at.run()
+    if "ds_result" not in at.session_state:
+        return problems(at) or ["SCF produced no result"]
+    if len(at.session_state["ds_result"]["charges"]) != len(analysis.CHARGE_METHODS):
+        return problems(at) or ["a charge method is missing"]
+    found = 0
+    for scheme in analysis.SCHEMES:
+        if analysis.scheme_for(scheme, len(at.session_state["ds_result"]["mol"].Zcharges)) != scheme:
+            continue
+        for with_cores in cores:
+            widget(at, "radio", "How to localize").set_value(scheme)
+            widget(at, "toggle", "Include the core orbitals").set_value(with_cores)
+            at.run()
+            widget(at, "button", "Find bonds and lone pairs").click()
+            at.run()
+            next(b for b in at.button if b.label.startswith("Draw all")).click()
+            at.run()
+            found += 1
+    if len(at.session_state["ds_result"]["localized"]) != found:
+        return problems(at) or ["a localization is missing"]
     return problems(at)
 
 
@@ -245,7 +277,7 @@ def main():
         for molecule in ["Hydrogen Sulfide", "Benzene", "Methane"]:
             case(f"home {molecule} def2-SVP PBE", lambda m=molecule: home(m, "def2-SVP", "PBE"))
 
-    if run("spin") and open_shell.available():
+    if run("spin"):
         for xc in XC_ALL:
             case(f"spin Methyl radical def2-SVP {xc}", lambda xc=xc: spin("Methyl radical", "def2-SVP", xc))
         for xc in ["LDA", "PBE", "R2SCAN", "TPSS", "B3LYP", "HF"]:
@@ -265,6 +297,17 @@ def main():
         for xc in ["LDA", "PBE", "R2SCAN", "HF", "B3LYP", "CAM-B3LYP", "wB97M-V"]:
             case(f"spin geomopt Methyl radical sto-3g {xc}", lambda xc=xc: geomopt("Methyl radical", "sto-3g", xc))
         case("spin geomopt Chromium oxide def2-SVP PBE", lambda: geomopt("Chromium oxide", "def2-SVP", "PBE"))
+
+    if run("analysis"):
+        for ao in ["SAO", "CAO"]:
+            for basis in ["sto-3g", "def2-SVP", "def2-TZVP"]:
+                case(f"analysis Water {basis} {ao}", lambda b=basis, ao=ao: analyse("Water", b, ao=ao))
+            case(f"analysis AgCl def2-SVP {ao}", lambda ao=ao: analyse("AgCl", "def2-SVP", ao=ao, cores=(False,)))
+            case(f"analysis Methyl radical def2-SVP {ao}", lambda ao=ao: analyse("Methyl radical", "def2-SVP", ao=ao))
+        case("analysis Benzene sto-3g", lambda: analyse("Benzene", "sto-3g", cores=(False,)))
+        case("analysis Water def2-SVP HF", lambda: analyse("Water", "def2-SVP", "HF"))
+        for molecule in ["Nitrogen atom", "Stretched hydrogen", "Chromium oxide"]:
+            case(f"analysis {molecule} def2-SVP", lambda m=molecule: analyse(m, "def2-SVP", cores=(False,)))
 
     if run("integrals"):
         for basis in BASIS_ALL:

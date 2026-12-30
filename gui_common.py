@@ -1,10 +1,15 @@
 import base64
 import functools
 import html
+import re
 from pathlib import Path
 
 import streamlit as st
 
+
+REQUIRED_PYFOCK = "0.3.1"  # the oldest PyFock that has everything the GUI uses
+WEBSITE_URL = "https://pyfock.bragitoff.com"
+DOCS_URL = "https://pyfock-docs.bragitoff.com"
 
 PYFOCK_PAPER_TITLE = "PyFock: A Just-In-Time Compiled Gaussian Basis DFT Python Code for CPU and GPU Architectures"
 PYFOCK_PAPER_AUTHORS = "Manas Sharma and Marek Sierka"
@@ -137,6 +142,35 @@ def render_background_video_toggle():
     )
 
 
+def _version(text):
+    return tuple(int(part) for part in re.findall(r"\d+", text)[:3])
+
+
+def require_pyfock():
+    """Stop the page with one clear message when the installed PyFock is older than the GUI needs."""
+    import pyfock
+    if _version(pyfock.__version__) >= _version(REQUIRED_PYFOCK):
+        return
+    import deployment
+    st.error(f"The PyFock GUI needs PyFock {REQUIRED_PYFOCK} or newer, but PyFock {pyfock.__version__} is installed.",
+             icon=":material/update:")
+    if deployment.hosted():
+        st.markdown("This server is still being updated. If this message stays, the app has to be rebooted.")
+    else:
+        st.markdown("Update it in the Python environment that runs the GUI, then start the GUI again:")
+        st.code(f'pip install -U "pyfock>={REQUIRED_PYFOCK}"', language="bash")
+    st.stop()
+
+
+def render_project_links():
+    """The main website and the documentation, at the top of the sidebar of every page."""
+    website, docs = st.sidebar.columns(2)
+    website.link_button("Website", WEBSITE_URL, icon=":material/language:", use_container_width=True,
+                        help="PyFock's main website: pyfock.bragitoff.com")
+    docs.link_button("Docs", DOCS_URL, icon=":material/menu_book:", use_container_width=True,
+                     help="PyFock's documentation: guides, examples and the API")
+
+
 def _remember_cores():
     st.session_state.gui_ncores = st.session_state._gui_ncores_slider
 
@@ -177,6 +211,8 @@ def render_sidebar():
         link="https://github.com/manassharma07/pyfock",
     )
     set_logo_text_color_css()
+    render_project_links()
+    require_pyfock()
     render_local_settings()
 
     st.sidebar.markdown("### About PyFock")
@@ -202,6 +238,8 @@ def render_sidebar():
         """
 * Run DFT in your browser
 * Radicals, triplets and ions, with their spin density
+* Atomic charges: Mulliken, Löwdin and Bader
+* Bonds and lone pairs from localized orbitals
 * Optimize geometries and replay the trajectory
 * Import molecules from PubChem, edit them in 3D
 * D3 dispersion, GPU-ready input scripts
@@ -220,10 +258,11 @@ def render_sidebar():
     st.sidebar.markdown("### 🔗 Links & Resources")
     st.sidebar.markdown(
         f"""
+[![Website](https://img.shields.io/badge/Website-pyfock.bragitoff.com-purple)]({WEBSITE_URL})
+[![Docs](https://img.shields.io/badge/Documentation-Read-green?logo=readthedocs)]({DOCS_URL})
 [![GitHub (PyFock)](https://img.shields.io/badge/GitHub-Repository-blue?logo=github)](https://github.com/manassharma07/PyFock)
 [![GitHub (PyFock GUI)](https://img.shields.io/badge/GitHub-Repository-blue?logo=github)](https://github.com/manassharma07/PyFock-GUI)
 [![PyPI](https://img.shields.io/badge/PyPI-Package-orange?logo=pypi)](https://pypi.org/project/pyfock/)
-[![Docs](https://img.shields.io/badge/Documentation-Read-green?logo=readthedocs)](https://pyfock-docs.bragitoff.com)
 [![Journal Article](https://img.shields.io/badge/J.%20Phys.%20Chem.%20A-Published-blue)]({CHEMRXIV_URL})
 
 📄 **Journal Article:**

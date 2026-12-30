@@ -5,11 +5,14 @@ it exists, so the GUI can show progress, and a run that is stopped halfway keeps
 
     structure.xyz, input.py          at the start (input.py is rewritten with each new property)
     output.txt                       PyFock's output, line by line as it is printed
-    results.json                     energies, orbitals, spin state, convergence, forces, dipole, PySCF check
+    results.json                     energies, orbitals, spin state, convergence, forces, dipole, PySCF check,
+                                     atomic charges, localized orbitals
     density_matrix.npy, mo_coefficients.npy, orbital_energies.csv (and density_matrix.csv if small;
                                      of a spin-polarized run, the arrays hold the alpha and the beta part)
     atomic_populations.csv           Mulliken charges and spin populations of a spin-polarized run
     forces.csv, cubes/*.cube         properties, each as soon as it is computed
+    atomic_charges.csv               the charges of every atom, one column per method (Mulliken, Löwdin, Bader)
+    localized_orbitals/              for each scheme, a table of its orbitals (.csv) and their coefficients (.npz)
     optimization/                    for a geometry optimization: progress.json after every cycle,
                                      then the structures, trajectory, logs and optimization.json
 
@@ -28,6 +31,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+import analysis
 import calculation_workflow
 import jobs
 import open_shell
@@ -86,6 +90,7 @@ def scf_record(result):
         "spin": spin,
         "scf_energies_Ha": np.asarray(dft.scf_energies, dtype=float).tolist(),
         "forces_Ha_per_Bohr": None, "dipole_au": None, "pyscf_reference": None,
+        "atomic_charges": {}, "localized_orbitals": {},
         "actions": [], "cubes": [], "errors": [],
     }
 
@@ -106,6 +111,9 @@ def summary(record):
         info["max_force_Ha_per_Bohr"] = float(np.linalg.norm(np.asarray(record["forces_Ha_per_Bohr"]), axis=1).max())
     if record["dipole_au"] is not None:
         info["dipole_D"] = float(np.linalg.norm(record["dipole_au"]) * AU_TO_DEBYE)
+    done = analysis.summary(record.get("atomic_charges"), record.get("localized_orbitals"))
+    if done:
+        info["analysis"] = done
     return info
 
 
@@ -123,7 +131,7 @@ def save_scf(run_dir, result, record):
         coefficients = [getattr(dft, f"mo_coefficients_{spin}", None) for spin in open_shell.SYMBOLS]
         coefficients = None if any(c is None for c in coefficients) else np.stack(coefficients)
         np.save(run_dir / "density_matrix.npy", np.stack(list(dmats.values())))
-        table = open_shell.population_table(dft, projects._atoms(record["settings"]["xyz_content"]).get_chemical_symbols())
+        table = open_shell.population_table(dft, _symbols(record))
         projects.write_text(run_dir / "atomic_populations.csv", table.to_csv(index=False))
     else:
         dmats, coefficients = {"": result["dmat"]}, getattr(dft, "mo_coefficients", None)
@@ -169,7 +177,12 @@ class Source:
                     setattr(dft, f"mo_coefficients_{spin}", None if coefficients is None else coefficients[index])
             else:
                 dft.mo_coefficients = coefficients
-            self.partial = dict(settings=self.settings, mol=mol, basis=basis, dft=dft,
+            localized = {}
+            for key, entry in (self.record.get("localized_orbitals") or {}).items():
+                path = self.run_dir / "localized_orbitals" / f"{analysis.file_stem(key)}.npz"
+                if path.is_file():
+                    localized[key] = dict(entry, coefficients=analysis.load_coefficients(path))
+            self.partial = dict(localized=localized, settings=self.settings, mol=mol, basis=basis, dft=dft,
                                 dmat=dmat.sum(axis=0) if dmat.ndim == 3 else dmat, dmat_spins=tuple(dmat) if dmat.ndim == 3 else None)
         return self.partial
 
@@ -191,7 +204,17 @@ def _expand(tasks, record):
 
 
 def _task_key(task):
-    return f"cube:{task.get('orbital')}:{task.get('resolution')}" if task["kind"] == "cube" else task["kind"]
+    if task["kind"] == "cube":
+        return f"cube:{task.get('orbital')}:{task.get('resolution')}"
+    if task["kind"] == "charges":
+        return f"charges:{task['method']}"
+    if task["kind"] == "localize":
+        return f"localize:{analysis.scheme_key(task['scheme'], task.get('cores'))}"
+    return task["kind"]
+
+
+def _symbols(record):
+    return projects._atoms(record["settings"]["xyz_content"]).get_chemical_symbols()
 
 
 def run_properties(run_dir, record, tasks, source, use_gpu):
@@ -227,7 +250,7 @@ def run_properties(run_dir, record, tasks, source, use_gpu):
                 with capture(log, label):
                     forces = np.asarray(calculation_workflow.calculate_forces(live), dtype=float)
                 record["forces_Ha_per_Bohr"] = forces.tolist()
-                symbols = projects._atoms(record["settings"]["xyz_content"]).get_chemical_symbols()
+                symbols = _symbols(record)
                 table = pd.DataFrame(forces, columns=["Fx (Ha/Bohr)", "Fy (Ha/Bohr)", "Fz (Ha/Bohr)"])
                 table.insert(0, "Atom", [f"{s}{i + 1}" for i, s in enumerate(symbols)])
                 table["|F| (Ha/Bohr)"] = np.linalg.norm(forces, axis=1)
@@ -240,6 +263,30 @@ def run_properties(run_dir, record, tasks, source, use_gpu):
                 with capture(log, label):
                     record["dipole_au"] = np.asarray(calculation_workflow.calculate_dipole(source.get()), dtype=float).tolist()
                 action = {"kind": "dipole"}
+            elif kind == "charges":
+                method, found = task["method"], record.setdefault("atomic_charges", {})
+                if method in found:
+                    continue
+                label = analysis.calculating(task)
+                with capture(log, label):
+                    found[method] = analysis.calculate_charges(source.get(), method)
+                projects.write_text(run_dir / "atomic_charges.csv", analysis.charges_table(found, _symbols(record)).to_csv(index=False))
+                action = {"kind": "charges", "method": method}
+            elif kind == "localize":
+                scheme, cores = task["scheme"], bool(task.get("cores"))
+                name, found = analysis.scheme_key(scheme, cores), record.setdefault("localized_orbitals", {})
+                if name in found:
+                    continue
+                label = analysis.calculating(task)
+                with capture(log, label):
+                    entry = analysis.localize(source.get(), scheme, cores)
+                source.get().setdefault("localized", {})[name] = entry  # for their cube files
+                folder = run_dir / "localized_orbitals"
+                folder.mkdir(exist_ok=True)
+                analysis.save_coefficients(folder / f"{analysis.file_stem(name)}.npz", entry)
+                projects.write_text(folder / f"{analysis.file_stem(name)}.csv", analysis.orbitals_table(entry, _symbols(record)).to_csv(index=False))
+                found.update(analysis.record({name: entry}))
+                action = analysis.localize_action(entry)
             elif kind == "comparison":
                 if record["pyscf_reference"] is not None:
                     continue

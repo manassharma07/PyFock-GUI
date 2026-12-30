@@ -25,7 +25,7 @@ def fake_scf(settings):
     )
     dispersion = -0.0012 if settings.get("dispersion") else 0.0
     return dict(settings=dict(settings), dft=dft, mol=None, basis=SimpleNamespace(bfs_nao=7), dmat=np.eye(7),
-                energy=-76.35 + dispersion, elapsed=0.02, actions=[], cubes={}, forces=None, dipole=None, comparison=None,
+                energy=-76.35 + dispersion, elapsed=0.02, actions=[], cubes={}, forces=None, dipole=None, comparison=None, charges={}, localized={},
                 log="SCF done", dispersion_energy=dispersion, ran_on_gpu=False)
 
 
@@ -69,6 +69,10 @@ class HomePageTest(unittest.TestCase):
                     self.assertIn(name, readme)
         return names
 
+    def charts(self, app):
+        """Every Plotly chart of the page, as its figure's dictionary."""
+        return [json.loads(c.proto.spec or c.proto.figure.spec) for c in app.get("plotly_chart")]
+
     def pills(self, app):
         return next(p for p in app.button_group if p.label in ("Also compute after the SCF", "Then compute at the optimized structure"))
 
@@ -91,6 +95,13 @@ class HomePageTest(unittest.TestCase):
             result = app.session_state.ds_result
             self.assertEqual(result["cube_order"], [(4, 40), (5, 40)])
             self.assertEqual(result["focus"], [5, 40])
+            # A click picks the level under it: Plotly takes any point within a marker's size, so the clickable markers are small.
+            levels = next(f for f in self.charts(app) if f["layout"].get("clickmode") == "event+select")
+            clickable = [t for t in levels["data"] if t.get("hoverinfo") != "skip"]
+            self.assertEqual(len(clickable), 1)
+            self.assertLessEqual(clickable[0]["marker"]["size"], 6)
+            texts = dict(zip(clickable[0]["customdata"], clickable[0]["text"]))
+            self.assertEqual(texts, {i: f"MO {i}" for i in range(7)})
 
             self.button(app, "Compute forces").click().run()
             self.assertFalse(app.exception)
@@ -194,6 +205,10 @@ class HomePageTest(unittest.TestCase):
             self.assertEqual(scf.call_args[0][0]["xyz_content"], opt["final_xyz"])
             self.assertEqual(dipole.call_count, 1)
             self.assertEqual([row["Task"] for row in app.session_state.ds_history], ["Optimization", "SCF"])
+            # The force target belongs to the force axis; on the energy axis its label would stretch that axis to 0 eV.
+            progress = next(f for f in self.charts(app) if "yaxis2" in f["layout"])
+            self.assertEqual([(a["text"], a["yref"]) for a in progress["layout"]["annotations"]], [("force target", "y2")])
+            self.assertAlmostEqual(progress["layout"]["annotations"][0]["y"], np.log10(0.02))
             self.assertTrue(any(b.label == "Optimization script" for b in app.get("download_button")))
             names = self.archive(app)  # the SCF ran on the optimized structure, so the optimization is in the zip
             for name in ("optimization/trajectory.extxyz", "optimization/optimized_structure.xyz", "optimization/optimize.py"):

@@ -49,6 +49,16 @@ class MolViewerTest(unittest.TestCase):
         self.assertTrue(np.allclose(rotation @ rotation.T, np.eye(3), atol=1e-8))
         self.assertAlmostEqual(np.linalg.det(rotation), 1.0)
 
+    def test_chips_on_atoms_and_groups_of_layers(self):
+        atoms = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.74]])
+        label = {"pos": atoms.positions[1], "text": "+0.10", "atom": 1, "chip": True, "color": "#2f6db3"}
+        layers = mol_viewer.scene_payload(atoms, layers=[{"id": "charges", "group": "numbers", "labels": [label]},
+                                                         {"id": "dipole", "labels": [{"pos": [0, 0, 1], "text": "μ"}]}])["layers"]
+        self.assertEqual(layers[0]["group"], "numbers")
+        self.assertEqual(layers[0]["labels"], [{"pos": [0.0, 0.0, 0.74], "text": "+0.10", "color": "#2f6db3", "size": 15, "chip": True, "atom": 1}])
+        self.assertNotIn("group", layers[1])
+        self.assertEqual(set(layers[1]["labels"][0]), {"pos", "text", "color", "size"})
+
     def test_page_is_self_contained(self):
         html = mol_viewer.xyz_html(WATER_XYZ)
         self.assertNotIn("http://", html)

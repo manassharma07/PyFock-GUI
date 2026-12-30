@@ -284,7 +284,7 @@ def build_reproduction_script(
             "    use_gpu=True,\n"
         )
         if polarized:
-            extra_options += "    # (spin-polarized calculations run on the CPU in any case for now, PyFock 0.2.9)\n"
+            extra_options += "    # (spin-polarized calculations run on the CPU in any case for now)\n"
     spin_lines = '''print("Unpaired electrons:", atoms.get_magnetic_moment())
 print("Mulliken spin populations:", atoms.get_magnetic_moments())
 ''' if polarized else ""

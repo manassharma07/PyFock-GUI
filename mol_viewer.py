@@ -119,7 +119,9 @@ def _vectors_payload(part):
         ],
         "labels": [
             {"pos": _vector_list(label["pos"]), "text": str(label["text"]),
-             "color": label.get("color", ARROW_COLOR), "size": int(label.get("size", 15))}
+             "color": label.get("color", ARROW_COLOR), "size": int(label.get("size", 15)),
+             **({"chip": True} if label.get("chip") else {}),
+             **({} if label.get("atom") is None else {"atom": int(label["atom"])})}
             for label in part.get("labels", ())
         ],
     }
@@ -130,6 +132,7 @@ def _layer_payload(layer):
         "id": str(layer.get("id", layer.get("label", "layer"))),
         "label": str(layer.get("label", layer.get("id", "Layer"))),
         "visible": bool(layer.get("visible", True)),
+        **({"group": str(layer["group"])} if layer.get("group") else {}),
         **_vectors_payload(layer),
     }
     if layer.get("frames") is not None:  # one set of arrows and labels per trajectory frame
@@ -169,7 +172,7 @@ def _parse_cube(cube_text):
     }
 
 
-@functools.lru_cache(maxsize=12)
+@functools.lru_cache(maxsize=48)
 def _grid_data(cube_text):
     """Grid geometry (Å) and values (base64 float32) of a cube file; cached because a page
     rerun rebuilds the same viewer."""
@@ -195,8 +198,10 @@ def scene_payload(atoms, style="ball-stick", layers=(), surfaces=(), isovalue=0.
 
     atoms:    an ASE Atoms object; with frames, the structure of the home frame.
     layers:   dicts with id, label, arrows (dicts: start, end in Å; radius, color), labels
-              (dicts: pos in Å, text; color, size in px) and visible. With frames, a layer may
-              instead give "frames": one {arrows, labels} per frame.
+              (dicts: pos in Å, text; color, size in px; chip=True for white text on a patch of
+              the color; atom, the index of the atom it belongs to, to leave it out while another
+              atom covers that one) and visible. Only one layer of a group is shown at a time.
+              With frames, a layer may instead give "frames": one {arrows, labels} per frame.
     surfaces: dicts with name, cube_text and signed (True draws the -isovalue lobe too). They
               belong to the home frame and are shown only there. They share one isovalue, except
               those with an isovalue of their own (a spin density), which share another one.

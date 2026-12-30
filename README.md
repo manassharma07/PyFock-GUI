@@ -3,7 +3,9 @@
 [![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://pyfock.streamlit.app)
 [![Python](https://img.shields.io/badge/Python-3.8%2B-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![PyFock](https://img.shields.io/badge/PyFock-Latest-orange.svg)](https://github.com/manassharma07/PyFock)
+[![PyFock](https://img.shields.io/badge/PyFock-0.3.1%2B-orange.svg)](https://github.com/manassharma07/PyFock)
+[![Website](https://img.shields.io/badge/Website-pyfock.bragitoff.com-2f6db3.svg)](https://pyfock.bragitoff.com)
+[![Docs](https://img.shields.io/badge/Docs-pyfock--docs.bragitoff.com-2f6db3.svg)](https://pyfock-docs.bragitoff.com)
 
 A modern, interactive web interface for [PyFock](https://github.com/manassharma07/PyFock), a pure Python Gaussian-basis DFT code with Numba JIT acceleration, density fitting, PySCF validation, and optional CUDA acceleration through CuPy.
 
@@ -29,14 +31,23 @@ The **FDE and subsystem DFT** page splits a molecular cluster into fragments: fr
 
 ### Radicals, Triplets and Ions
 
-With PyFock 0.2.9 or newer, the Home page runs spin-polarized calculations (UKS, or UHF with HF) next to closed-shell ones. Set the **Charge** and the **Spin state** of the molecule:
+The Home page runs spin-polarized calculations (UKS, or UHF with HF) next to closed-shell ones. Set the **Charge** and the **Spin state** of the molecule:
 
 - *Automatic*: a singlet or a doublet, whichever the number of electrons allows, and the ground state of a single atom;
 - a multiplicity you choose (doublet, triplet, quartet, …);
 - a spin-polarized singlet, for antiferromagnetic coupling and stretched bonds; give *starting moments* on the atoms (for example `1, -1`) to break the symmetry between the spins;
 - *Found by the SCF*, which leaves the multiplicity free. A geometry optimization finds it for the starting structure and keeps it along the path.
 
-The results then include ⟨S²⟩ with a note on spin contamination, Mulliken charges and spin populations, the levels of both spins side by side, α and β orbitals, and the spin density in the 3D view (red where α and blue where β electrons prevail). Forces, geometry optimization, dipole moments, the PySCF comparison and the downloadable scripts work as for closed shells. A **level shift** and **damping** under *Advanced* help an SCF that oscillates. Spin-polarized calculations run on the CPU, and the FDE and subsystem DFT page needs closed-shell fragments. With an older PyFock, these settings are switched off and the open-shell examples are left out; charged closed shells still work.
+The results then include ⟨S²⟩ with a note on spin contamination, Mulliken charges and spin populations, the levels of both spins side by side, α and β orbitals, and the spin density in the 3D view (red where α and blue where β electrons prevail). Forces, geometry optimization, dipole moments, the PySCF comparison and the downloadable scripts work as for closed shells. A **level shift** and **damping** under *Advanced* help an SCF that oscillates. Spin-polarized calculations run on the CPU, and the FDE and subsystem DFT page needs closed-shell fragments.
+
+### Atomic Charges, Bonds and Lone Pairs
+
+Two analyses explain a finished calculation in chemical terms. Tick **Charges** or **Bonds & lone pairs** under *Also compute after the SCF*, or compute them later in the tabs of the same names; neither repeats the SCF.
+
+- **Charges**: which atoms are electron-rich or electron-poor, by the methods of Mulliken, Löwdin and Bader (QTAIM), side by side in one table, as a chart, and written on the atoms in the 3D view. Open shells also get the spin population of every atom.
+- **Bonds & lone pairs**: localized orbitals (Pipek–Mezey, Boys or Edmiston–Ruedenberg), which look like the bonds and lone pairs of a Lewis structure. Each one is named, for example *O1–C2 π bond*, *Lone pair on O1* or *Unpaired electron on C1*, with the atoms it sits on and its spread. Select a row to draw that orbital, or draw them all; numbers in the 3D view mark their centres. The names are the GUI's reading of where an orbital sits and how it is shaped, so look at the picture when a case is unusual.
+
+Every result goes into the results JSON, CSV tables, the output log, the history and the downloaded script, which repeats the analysis with PyFock alone. The theory is in PyFock's documentation on [atomic charges](https://pyfock-docs.bragitoff.com/guide/charges-and-dipoles.html#atomic-charges) and [localized orbitals](https://pyfock-docs.bragitoff.com/guide/localized-orbitals.html).
 
 ### XC Functionals
 
@@ -52,7 +63,7 @@ The Home page offers these functionals; the names are searchable in the dropdown
 - With rVV10 nonlocal correlation: rVV10, SCAN-rVV10, R2SCAN-rVV10, B97M-rV, wB97X-rV, wB97M-rV
 - Machine-learned: Skala-1.1 (needs PyTorch and, to download the model on first use, `huggingface_hub`)
 
-Functionals marked * are evaluated by LibXC and need `pylibxc` (`conda install -c conda-forge pylibxc=7.0.0`; PyFock 0.2.8 cannot use HSE06, LC-wPBE and CAM-QTP01 from version 7.2); all others are PyFock's own. Functionals whose library is missing are left out of the dropdown. wB97X-D and wB97X-D3 are computed without their empirical dispersion term; for wB97X-D3, switching on D3 dispersion adds it. The **XC grid evaluation** page compares PyFock's own functionals (for hybrids, their semilocal part) with LibXC point by point.
+Functionals marked * are evaluated by LibXC and need `pylibxc` (`conda install -c conda-forge pylibxc=7.0.0`; PyFock cannot use HSE06, LC-wPBE and CAM-QTP01 from version 7.2); all others are PyFock's own. Functionals whose library is missing are left out of the dropdown. wB97X-D and wB97X-D3 are computed without their empirical dispersion term; for wB97X-D3, switching on D3 dispersion adds it. The **XC grid evaluation** page compares PyFock's own functionals (for hybrids, their semilocal part) with LibXC point by point.
 
 ### Visualization
 
@@ -70,7 +81,7 @@ Choose from preconfigured example molecules, paste or upload XYZ coordinates, or
 
 Run locally, the Home page works like a desktop program. Every calculation belongs to a **project**, a folder on disk (by default `PyFock Projects` in your Documents folder), and the page opens the project you used last, or `Scratch` the first time. The **Projects** menu creates a project with the name you choose, opens another one (also any project folder copied from elsewhere), and changes the projects folder.
 
-- **Nothing is lost or overwritten.** Each calculation gets its own numbered run folder (`runs/001_SCF_PBE_def2-SVP`, `runs/002_Opt_…`) with its input script, output log, structure, results, density matrix, orbital energies, forces, cube files and, for an optimization, the whole trajectory. Closing the browser or the GUI keeps everything; reopening the project brings back its molecule, settings, results and the History of all runs.
+- **Nothing is lost or overwritten.** Each calculation gets its own numbered run folder (`runs/001_SCF_PBE_def2-SVP`, `runs/002_Opt_…`) with its input script, output log, structure, results, density matrix, orbital energies, forces, atomic charges, localized orbitals, cube files and, for an optimization, the whole trajectory. Closing the browser or the GUI keeps everything; reopening the project brings back its molecule, settings, results and the History of all runs.
 - **Asked before repeating a calculation.** Pressing Run for a structure and settings that a run already has shows which run did it (date, energy, PyFock version), with the choices to show that run, add only the properties it lacks, run it again as a new run, or cancel. Results come back by themselves whenever the page has a run's structure and settings; selecting a run under History makes its structure and settings the page's.
 - **A queue in the background.** Calculations run as separate processes, so the page stays responsive, closing the tab does not stop them, and a crash cannot take the GUI down. The sidebar lists running and waiting calculations (stop or cancel them there) and sets how many run at once; the others wait. A finished calculation starts the next one itself, even when no browser is open. The page follows progress live and shows the results when the run ends.
 - **Files open where they belong.** The Data tab lists every file of the run. Structures (`.xyz`, `.extxyz`) and cube files open in the GUI's own 3D viewer; scripts, logs and JSON open in this computer's text editor (TextEdit, Notepad, your Linux editor, or VS Code if you choose it in the sidebar), never executed; CSV tables open in the spreadsheet program; any file can be shown in Finder, File Explorer or the file manager. These buttons appear only to a browser on the same computer and only work inside the projects folder.
@@ -100,11 +111,13 @@ cd PyFock-GUI
 Install dependencies:
 
 ```bash
-pip install "pyfock>=0.2.9" streamlit pyscf ase pandas plotly
+pip install "pyfock>=0.3.1" streamlit pyscf ase pandas plotly
 
 # Optional: GPU support, choose the package matching your CUDA version
 pip install cupy-cuda12x
 ```
+
+The GUI needs PyFock 0.3.1 or newer and says so if it finds an older one; `pip install --upgrade pyfock` updates it.
 
 Run the app:
 
@@ -122,12 +135,12 @@ Select an example molecule or paste custom XYZ coordinates, and set its charge a
 
 1. Run SCF with your chosen settings.
 2. Inspect energy decomposition, convergence, HOMO-LUMO gap, orbital energies, and density matrix; view or download the input script and output log.
-3. Request forces, a dipole moment with a 3D direction plot, MO/density cubes, or a PySCF comparison. Results stay in the current Streamlit session, so these actions and display changes do not rerun the original SCF.
+3. Request forces, a dipole moment with a 3D direction plot, atomic charges, bonds and lone pairs, MO/density cubes, or a PySCF comparison. Results stay in the current Streamlit session, so these actions and display changes do not rerun the original SCF.
 4. Download the updated script, which includes only successfully requested follow-up calculations, using the original SCF settings. A new successful SCF replaces the saved results and clears previous properties and cubes.
 
 Forces and geometry optimizations use PyFock's analytical gradients, which cover every functional offered, with or without density fitting, and need a converged SCF. For SCAN and the functionals built on it, the forces include the response of the integration grid, without which they are wrong. The GUI never falls back to finite-difference forces. Changing any initial DFT setting clears the previous SCF results, input script, output log, and derived properties; run SCF again to obtain results for the new settings. Display-only changes retain saved results. Reloading or closing the session loses the saved calculation.
 
-The Home page, **DFT using PyFock**, is built around one interactive 3D view: setup sits beside the view, and results are in tabs (Summary, Optimization, Orbitals, Spin, Convergence, Forces, Dipole, Benchmark, Data, History, Learn). Properties can be computed in the same run as the SCF, energies shown in several units, orbitals picked on a clickable level diagram, runs compared in a session history, and everything a calculation produced (input script, output log, structures, results JSON, density matrix, orbital energies, forces, cube files and the optimization that led to the structure) downloaded as one ZIP from the Data tab; the Learn tab explains the theory behind each step. The page works on desktops, tablets and phones.
+The Home page, **DFT using PyFock**, is built around one interactive 3D view: setup sits beside the view, and results are in tabs (Summary, Optimization, Orbitals, Bonds & lone pairs, Charges, Spin, Convergence, Forces, Dipole, Benchmark, Data, History, Learn). Properties can be computed in the same run as the SCF, energies shown in several units, orbitals picked on a clickable level diagram, runs compared in a session history, and everything a calculation produced (input script, output log, structures, results JSON, density matrix, orbital energies, forces, atomic charges, localized orbitals, cube files and the optimization that led to the structure) downloaded as one ZIP from the Data tab; the Learn tab explains the theory behind each step. The page works on desktops, tablets and phones.
 
 For a geometry relaxation, choose **Optimize geometry** under *3 · Run*, pick an ASE optimizer and the maximum-force criterion, and start the run. Properties ticked under *Then compute at the optimized structure* are computed after the relaxation; **Restore starting structure** in the Optimization tab brings the original structure back.
 
@@ -223,6 +236,7 @@ PyFock supports CUDA acceleration through CuPy and Numba. Current project materi
 - Kohn-Sham DFT with density fitting, or with exact four-center integrals
 - Spin-polarized (unrestricted) HF and Kohn-Sham DFT for open shells, with a fixed or a free multiplicity
 - Global and range-separated hybrids, and VV10/rVV10 nonlocal correlation
+- Mulliken, Löwdin and Bader charges; Pipek–Mezey, Boys and Edmiston–Ruedenberg localized orbitals
 - DIIS-accelerated SCF, with an optional level shift and damping
 - CAO and SAO basis representations
 - Optional PySCF energy comparison
@@ -239,6 +253,7 @@ Backend powered by [PyFock](https://github.com/manassharma07/PyFock). Frontend b
 
 ## Documentation
 
+PyFock Website: [https://pyfock.bragitoff.com](https://pyfock.bragitoff.com)  
 PyFock Documentation: [https://pyfock-docs.bragitoff.com](https://pyfock-docs.bragitoff.com)  
 PyFock GitHub: [https://github.com/manassharma07/PyFock](https://github.com/manassharma07/PyFock)  
 PyPI Package: [https://pypi.org/project/pyfock/](https://pypi.org/project/pyfock/)
@@ -295,4 +310,4 @@ Thanks to the PyFock development team, Streamlit community, PySCF developers, an
 
 *Pure Python - Numba JIT - GPU Ready*
 
-[Try Now](https://pyfock.streamlit.app) | [Documentation](https://pyfock-docs.bragitoff.com) | [Issues](https://github.com/manassharma07/PyFock-GUI/issues)
+[Try Now](https://pyfock.streamlit.app) | [Website](https://pyfock.bragitoff.com) | [Documentation](https://pyfock-docs.bragitoff.com) | [Issues](https://github.com/manassharma07/PyFock-GUI/issues)
