@@ -392,7 +392,7 @@ def saved_result(run):
         settings=record["settings"], dft=dft, mol=None, basis=SimpleNamespace(bfs_nao=record["basis_functions"]),
         energy=record["total_energy_Ha"], dmat=None, elapsed=record["wall_time_s"], actions=record.get("actions", []),
         cubes=cubes, cube_order=order, focus=focus, forces=None if forces is None else np.asarray(forces, dtype=float),
-        dipole=None if dipole is None else np.asarray(dipole, dtype=float), comparison=record.get("pyscf_reference"),
+        dipole=None if dipole is None else np.asarray(dipole, dtype=float),
         log=None, dispersion_energy=record.get("dispersion_energy_Ha", 0.0), ran_on_gpu=record.get("ran_on_gpu", False),
         gpu_requested=record.get("gpu_requested", False), errors=record.get("errors", []), run=run, path=folder,
         pyfock_version=record.get("pyfock_version"),
@@ -455,8 +455,6 @@ def missing_tasks(record, tasks):
             missing.append(task)
         elif kind == "dipole" and record.get("dipole_au") is None:
             missing.append(task)
-        elif kind == "comparison" and record.get("pyscf_reference") is None:
-            missing.append(task)
         elif kind == "charges" and task["method"] not in (record.get("atomic_charges") or {}):
             missing.append(task)
         elif kind == "localize" and analysis.scheme_key(task["scheme"], task.get("cores")) not in (record.get("localized_orbitals") or {}):
@@ -473,7 +471,7 @@ def add_properties(current, run, tasks, use_gpu, ncores):
 
 
 def _task_names(tasks):
-    names = {"forces": "forces", "dipole": "dipole", "comparison": "PySCF check", "homo_lumo": "HOMO & LUMO"}
+    names = {"forces": "forces", "dipole": "dipole", "homo_lumo": "HOMO & LUMO"}
     out = []
     methods = [analysis.CHARGE_METHODS[task["method"]] for task in tasks if task["kind"] == "charges"]
     if methods:

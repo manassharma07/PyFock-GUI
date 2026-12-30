@@ -1,0 +1,60 @@
+# The pip package "pyfock-gui": `pip install pyfock-gui`, then `pyfock-gui`.
+#
+# The hosted app (Streamlit Community Cloud) does not use this file. It runs Home.py from this folder and installs
+# environment.yml, which comes before pyproject.toml in its search order. Do not commit a uv.lock: that would come first.
+#
+# Nothing is moved for the package: it takes this folder as pyfock_gui.app, so a new module, page or structure
+# is included by itself. See "Releasing a new version" in the README.
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pyfock-gui"
+version = "0.1.0"
+description = "Graphical interface for PyFock: interactive Gaussian-basis DFT calculations on your own computer"
+readme = "README.md"
+license = "MIT"
+authors = [{ name = "Manas Sharma" }]
+keywords = ["DFT", "quantum chemistry", "computational chemistry", "density functional theory", "PyFock", "GUI"]
+classifiers = [
+    "Intended Audience :: Education",
+    "Intended Audience :: Science/Research",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Chemistry",
+    "Topic :: Scientific/Engineering :: Physics",
+]
+requires-python = ">=3.11"
+dependencies = [
+    "pyfock>=0.3.1",        # the same as REQUIRED_PYFOCK in gui_common.py
+    "streamlit>=1.45",
+    "pywebview>=5.4",       # the window; without it (or its system libraries) the GUI opens in the browser
+    "ase",
+    "dftd3",
+    "numpy",
+    "pandas",
+    "plotly",
+    "psutil",
+]
+
+[project.optional-dependencies]
+qt = ["pywebview[qt]"]      # the window on Linux, where pywebview brings no window library of its own
+
+[project.scripts]
+pyfock-gui = "pyfock_gui.launcher:main"
+
+[project.urls]
+Homepage = "https://pyfock.bragitoff.com"
+Documentation = "https://pyfock-docs.bragitoff.com"
+Repository = "https://github.com/manassharma07/PyFock-GUI"
+Issues = "https://github.com/manassharma07/PyFock-GUI/issues"
+
+[tool.setuptools]
+packages = ["pyfock_gui", "pyfock_gui.app"]
+package-dir = { "pyfock_gui" = "pyfock_gui", "pyfock_gui.app" = "." }
+include-package-data = false
+
+[tool.setuptools.package-data]
+"pyfock_gui.app" = ["logo_*.png", "pages/*.py", "mol_viewer_frontend/*", "structures/*.xyz"]

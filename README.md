@@ -1,13 +1,13 @@
 # PyFock GUI - Interactive DFT Calculations in Your Browser
 
 [![Streamlit App](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://pyfock.streamlit.app)
-[![Python](https://img.shields.io/badge/Python-3.8%2B-blue.svg)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![PyFock](https://img.shields.io/badge/PyFock-0.3.1%2B-orange.svg)](https://github.com/manassharma07/PyFock)
 [![Website](https://img.shields.io/badge/Website-pyfock.bragitoff.com-2f6db3.svg)](https://pyfock.bragitoff.com)
 [![Docs](https://img.shields.io/badge/Docs-pyfock--docs.bragitoff.com-2f6db3.svg)](https://pyfock-docs.bragitoff.com)
 
-A modern, interactive web interface for [PyFock](https://github.com/manassharma07/PyFock), a pure Python Gaussian-basis DFT code with Numba JIT acceleration, density fitting, PySCF validation, and optional CUDA acceleration through CuPy.
+A modern, interactive web interface for [PyFock](https://github.com/manassharma07/PyFock), a pure Python Gaussian-basis DFT code with Numba JIT acceleration, density fitting, and optional CUDA acceleration through CuPy.
 
 ![PyFock GUI Banner](https://raw.githubusercontent.com/manassharma07/PyFock/main/logo_crysx_pyfock.png)
 
@@ -19,13 +19,13 @@ Try PyFock GUI instantly without local installation:
 - Alternative: [https://pyfock-gui.bragitoff.com](https://pyfock-gui.bragitoff.com)
 - HuggingFace: [https://manassharma07-pyfock-gui.hf.space/](https://manassharma07-pyfock-gui.hf.space/)
 
-**Video tour** (2:36, with sound): [media/pyfock-gui-walkthrough.mp4](media/pyfock-gui-walkthrough.mp4) shows a B3LYP/def2-SVP calculation, the electron density, orbitals, forces, the dipole moment, a geometry optimization and atomic charges.
+**Video tour** (2:36, with sound): [media/pyfock-gui-walkthrough.mp4](https://github.com/manassharma07/PyFock-GUI/blob/main/media/pyfock-gui-walkthrough.mp4) shows a B3LYP/def2-SVP calculation, the electron density, orbitals, forces, the dipole moment, a geometry optimization and atomic charges.
 
 ## Features
 
 ### Computational Capabilities
 
-Run Kohn-Sham DFT and HF calculations with density fitting (RI, on by default; switch it off under *Advanced* to use exact four-center integrals), DIIS convergence, selectable CAO/SAO basis representation, native PyFock grids (levels 0–5), selectable SANO or core initial guesses, optional DFT-D3 dispersion (BJ or zero damping, optional three-body term), and optional PySCF energy comparison. For HF, PySCF comparison uses RIHF (or RHF without density fitting) rather than a DFT calculation.
+Run Kohn-Sham DFT and HF calculations with density fitting (RI, on by default; switch it off under *Advanced* to use exact four-center integrals), DIIS convergence, selectable CAO/SAO basis representation, native PyFock grids (levels 0–5), selectable SANO or core initial guesses, and optional DFT-D3 dispersion (BJ or zero damping, optional three-body term).
 
 A **GPU** switch writes the downloadable scripts for an NVIDIA GPU (`use_gpu=True`). Calculations inside the app use the GPU only where CuPy finds one; otherwise (as on the hosted app) they run on the CPU and the results say so.
 
@@ -40,7 +40,7 @@ The Home page runs spin-polarized calculations (UKS, or UHF with HF) next to clo
 - a spin-polarized singlet, for antiferromagnetic coupling and stretched bonds; give *starting moments* on the atoms (for example `1, -1`) to break the symmetry between the spins;
 - *Found by the SCF*, which leaves the multiplicity free. A geometry optimization finds it for the starting structure and keeps it along the path.
 
-The results then include ⟨S²⟩ with a note on spin contamination, Mulliken charges and spin populations, the levels of both spins side by side, α and β orbitals, and the spin density in the 3D view (red where α and blue where β electrons prevail). Forces, geometry optimization, dipole moments, the PySCF comparison and the downloadable scripts work as for closed shells. A **level shift** and **damping** under *Advanced* help an SCF that oscillates. Spin-polarized calculations run on the CPU, and the FDE and subsystem DFT page needs closed-shell fragments.
+The results then include ⟨S²⟩ with a note on spin contamination, Mulliken charges and spin populations, the levels of both spins side by side, α and β orbitals, and the spin density in the 3D view (red where α and blue where β electrons prevail). Forces, geometry optimization, dipole moments and the downloadable scripts work as for closed shells. A **level shift** and **damping** under *Advanced* help an SCF that oscillates. Spin-polarized calculations run on the CPU, and the FDE and subsystem DFT page needs closed-shell fragments.
 
 ### Atomic Charges, Bonds and Lone Pairs
 
@@ -93,7 +93,7 @@ Run locally, the Home page works like a desktop program. Every calculation belon
 
 ### Key Advantages
 
-PyFock is 100% pure Python, including molecular integral evaluation, with Numba JIT acceleration, density fitting with Cauchy-Schwarz screening, near-quadratic scaling for Coulomb terms, PySCF-level numerical accuracy, and optional GPU support.
+PyFock is 100% pure Python, including molecular integral evaluation, with Numba JIT acceleration, density fitting with Cauchy-Schwarz screening, near-quadratic scaling for Coulomb terms, and optional GPU support.
 
 ## Quick Start
 
@@ -101,48 +101,54 @@ PyFock is 100% pure Python, including molecular integral evaluation, with Numba 
 
 Visit one of the live demo URLs above. No local setup is required.
 
-### Option 2: Run Locally
+### Option 2: Install on Your Computer
 
-Clone the repository:
+With Python 3.11 or newer:
+
+```bash
+pip install pyfock-gui
+```
+
+Then start it from any folder:
+
+```bash
+pyfock-gui
+```
+
+The GUI opens in a window of its own. The first start after installing can take a minute; later ones take a few seconds. Closing the window stops the GUI; calculations started on the Home page continue, and their results are there the next time.
+
+- `pyfock-gui --browser` opens it in your browser instead. This also happens by itself where no window can be opened.
+- **Linux**: the window needs Qt, which `pip install "pyfock-gui[qt]"` adds (or GTK with WebKitGTK from your distribution).
+- **GPU**: also install the CuPy package for your CUDA version, for example `pip install cupy-cuda12x`.
+- **Update**: `pip install --upgrade pyfock-gui pyfock`.
+
+It runs only on your computer: the server behind the window answers to no other machine.
+
+### Option 3: Run from the Source Code
 
 ```bash
 git clone https://github.com/manassharma07/PyFock-GUI.git
 cd PyFock-GUI
-```
-
-Install dependencies:
-
-```bash
-pip install "pyfock>=0.3.1" streamlit pyscf ase pandas plotly
-
-# Optional: GPU support, choose the package matching your CUDA version
-pip install cupy-cuda12x
-```
-
-The GUI needs PyFock 0.3.1 or newer and says so if it finds an older one; `pip install --upgrade pyfock` updates it.
-
-Run the app:
-
-```bash
+pip install -e .
 streamlit run Home.py
 ```
 
-The app will open in your browser at `http://localhost:8501`.
+The app opens in your browser at `http://localhost:8501`. `pyfock-gui` works here too.
 
 ## Usage Guide
 
 ### Basic Workflow
 
-Select an example molecule or paste custom XYZ coordinates, and set its charge and spin state (a neutral molecule with paired electrons needs neither). Choose the basis set, auxiliary basis, XC functional, convergence settings, and CAO or SAO representation. For DFT functionals, choose a native PyFock grid level from 0 (coarsest) to 5 (finest), with level 3 as the default. Choose SANO (default) or core for the initial density guess; both are generated by PyFock. These settings are also available for geometry optimization and included in downloaded scripts. The defaults are 20 SCF iterations and SAO representation. After SCF, request a PySCF comparison for an RIHF or KS-DFT reference energy using the saved molecular setup.
+Select an example molecule or paste custom XYZ coordinates, and set its charge and spin state (a neutral molecule with paired electrons needs neither). Choose the basis set, auxiliary basis, XC functional, convergence settings, and CAO or SAO representation. For DFT functionals, choose a native PyFock grid level from 0 (coarsest) to 5 (finest), with level 3 as the default. Choose SANO (default) or core for the initial density guess; both are generated by PyFock. These settings are also available for geometry optimization and included in downloaded scripts. The defaults are 20 SCF iterations and SAO representation.
 
 1. Run SCF with your chosen settings.
 2. Inspect energy decomposition, convergence, HOMO-LUMO gap, orbital energies, and density matrix; view or download the input script and output log.
-3. Request forces, a dipole moment with a 3D direction plot, atomic charges, bonds and lone pairs, MO/density cubes, or a PySCF comparison. Results stay in the current Streamlit session, so these actions and display changes do not rerun the original SCF.
+3. Request forces, a dipole moment with a 3D direction plot, atomic charges, bonds and lone pairs, or MO/density cubes. Results stay in the current Streamlit session, so these actions and display changes do not rerun the original SCF.
 4. Download the updated script, which includes only successfully requested follow-up calculations, using the original SCF settings. A new successful SCF replaces the saved results and clears previous properties and cubes.
 
 Forces and geometry optimizations use PyFock's analytical gradients, which cover every functional offered, with or without density fitting, and need a converged SCF. For SCAN and the functionals built on it, the forces include the response of the integration grid, without which they are wrong. The GUI never falls back to finite-difference forces. Changing any initial DFT setting clears the previous SCF results, input script, output log, and derived properties; run SCF again to obtain results for the new settings. Display-only changes retain saved results. Reloading or closing the session loses the saved calculation.
 
-The Home page, **DFT using PyFock**, is built around one interactive 3D view: setup sits beside the view, and results are in tabs (Summary, Optimization, Orbitals, Bonds & lone pairs, Charges, Spin, Convergence, Forces, Dipole, Benchmark, Data, History, Learn). Properties can be computed in the same run as the SCF, energies shown in several units, orbitals picked on a clickable level diagram, runs compared in a session history, and everything a calculation produced (input script, output log, structures, results JSON, density matrix, orbital energies, forces, atomic charges, localized orbitals, cube files and the optimization that led to the structure) downloaded as one ZIP from the Data tab; the Learn tab explains the theory behind each step. The page works on desktops, tablets and phones.
+The Home page, **DFT using PyFock**, is built around one interactive 3D view: setup sits beside the view, and results are in tabs (Summary, Optimization, Orbitals, Bonds & lone pairs, Charges, Spin, Convergence, Forces, Dipole, Data, History, Learn). Properties can be computed in the same run as the SCF, energies shown in several units, orbitals picked on a clickable level diagram, runs compared in a session history, and everything a calculation produced (input script, output log, structures, results JSON, density matrix, orbital energies, forces, atomic charges, localized orbitals, cube files and the optimization that led to the structure) downloaded as one ZIP from the Data tab; the Learn tab explains the theory behind each step. The page works on desktops, tablets and phones.
 
 For a geometry relaxation, choose **Optimize geometry** under *3 · Run*, pick an ASE optimizer and the maximum-force criterion, and start the run. Properties ticked under *Then compute at the optimized structure* are computed after the relaxation; **Restore starting structure** in the Optimization tab brings the original structure back.
 
@@ -176,7 +182,7 @@ The hosted app skips most of this compilation: `numba_cache/` holds the PyFock k
 
 The hosted app runs on a small shared machine, so it uses one CPU core and limits calculations to 120 basis functions (40 on the Molecular Integrals page), 50 SCF iterations and 10 geometry optimization cycles. It runs three calculations of all visitors at a time; further ones wait in line, with a message that shows their place, and start by themselves.
 
-Run locally, the GUI detects that it is not on Streamlit Community Cloud, keeps every calculation in a project (see *Projects on Your Own Computer*) and lifts all of these limits; how far you can go then depends on your memory, CPU/GPU and basis size. A **CPU cores** slider appears in the sidebar (default: the machine's physical cores) and applies to every page and to the downloaded scripts. To force either behavior, set `PYFOCK_GUI_MODE=hosted` (keep the limits, e.g. on a public server of your own) or `PYFOCK_GUI_MODE=local` before `streamlit run Home.py`.
+Run locally, the GUI detects that it is not on Streamlit Community Cloud, keeps every calculation in a project (see *Projects on Your Own Computer*) and lifts all of these limits; how far you can go then depends on your memory, CPU/GPU and basis size. A **CPU cores** slider appears in the sidebar (default: the machine's physical cores) and applies to every page and to the downloaded scripts. To force either behavior, set `PYFOCK_GUI_MODE=hosted` (keep the limits, e.g. on a public server of your own) or `PYFOCK_GUI_MODE=local` before `streamlit run Home.py`. The `pyfock-gui` command always runs in local mode unless you set the variable.
 
 ### Recommended Settings
 
@@ -241,7 +247,6 @@ PyFock supports CUDA acceleration through CuPy and Numba. Current project materi
 - Mulliken, Löwdin and Bader charges; Pipek–Mezey, Boys and Edmiston–Ruedenberg localized orbitals
 - DIIS-accelerated SCF, with an optional level shift and damping
 - CAO and SAO basis representations
-- Optional PySCF energy comparison
 
 ### Basis Sets
 
@@ -251,7 +256,7 @@ The auxiliary basis follows the functional, as in PyFock: `def2-universal-jkfit`
 
 ## Technology Stack
 
-Backend powered by [PyFock](https://github.com/manassharma07/PyFock). Frontend built with [Streamlit](https://streamlit.io/). Molecular visualization uses the GUI's own dependency-free WebGL viewer (`mol_viewer.py`, `mol_viewer_frontend/`). Molecules can be imported from [PubChem](https://pubchem.ncbi.nlm.nih.gov/). D3 dispersion uses [simple-dftd3](https://github.com/dftd3/simple-dftd3) through PyFock. Optional energy comparison uses [PySCF](https://pyscf.org/). Structure parsing uses [ASE](https://wiki.fysik.dtu.dk/ase/).
+Backend powered by [PyFock](https://github.com/manassharma07/PyFock). Frontend built with [Streamlit](https://streamlit.io/). Molecular visualization uses the GUI's own dependency-free WebGL viewer (`mol_viewer.py`, `mol_viewer_frontend/`). Molecules can be imported from [PubChem](https://pubchem.ncbi.nlm.nih.gov/). D3 dispersion uses [simple-dftd3](https://github.com/dftd3/simple-dftd3) through PyFock. Structure parsing uses [ASE](https://wiki.fysik.dtu.dk/ase/).
 
 ## Documentation
 
@@ -259,6 +264,16 @@ PyFock Website: [https://pyfock.bragitoff.com](https://pyfock.bragitoff.com)
 PyFock Documentation: [https://pyfock-docs.bragitoff.com](https://pyfock-docs.bragitoff.com)  
 PyFock GitHub: [https://github.com/manassharma07/PyFock](https://github.com/manassharma07/PyFock)  
 PyPI Package: [https://pypi.org/project/pyfock/](https://pypi.org/project/pyfock/)
+
+## Releasing a New Version
+
+The hosted app and the pip package are built from the same files. The hosted app runs `Home.py` from this repository with `environment.yml`, and updates when you push. The pip package is described by `pyproject.toml`, which takes the pages, modules and structures from where they are, and updates only when you upload it to PyPI:
+
+1. Raise `version` in `pyproject.toml` (PyPI never accepts the same version twice), and `pyfock>=` there together with `REQUIRED_PYFOCK` in `gui_common.py` when the GUI needs a newer PyFock.
+2. Build it: `rm -rf dist && uv build`
+3. Upload it with your PyPI token: `uv publish`
+
+Do not commit a `uv.lock`: Streamlit Community Cloud would use it instead of `environment.yml`.
 
 ## Contributing
 
@@ -304,7 +319,7 @@ This project is licensed under the MIT License. See the `LICENSE` file for detai
 
 ## Acknowledgments
 
-Thanks to the PyFock development team, Streamlit community, PySCF developers, and all contributors and users.
+Thanks to the PyFock development team, Streamlit community, and all contributors and users.
 
 ---
 

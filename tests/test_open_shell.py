@@ -1,4 +1,4 @@
-"""Charge, spin states and spin-polarized results: open_shell.py, the workflow with real PyFock and PySCF, and the
+"""Charge, spin states and spin-polarized results: open_shell.py, the workflow with real PyFock, and the
 Home page and the job runner with a stand-in for the SCF."""
 import contextlib
 import io
@@ -19,7 +19,7 @@ import job_runner
 import jobs
 import open_shell
 import projects
-from dft_options import EXAMPLE_MOLECULE_CHOICES, EXAMPLE_MOLECULES, EXAMPLE_SPIN_STATES, OPEN_SHELL_MOLECULES, PYSCF_XC_FUNCTIONALS
+from dft_options import EXAMPLE_MOLECULE_CHOICES, EXAMPLE_MOLECULES, EXAMPLE_SPIN_STATES, OPEN_SHELL_MOLECULES
 from geometry_optimization import build_reproduction_script, run_optimization
 from test_home import PAGE, fake_scf
 from test_mol_viewer import synthetic_cube
@@ -220,15 +220,11 @@ class PyFockTest(unittest.TestCase):
         self.assertTrue(result["dft"].converged)
         return result
 
-    def compare(self, result):
-        with contextlib.redirect_stdout(io.StringIO()):
-            return calculation_workflow.compare_energy(result, PYSCF_XC_FUNCTIONALS)["energy"] - result["energy"]
-
-    def test_triplet_oxygen_agrees_with_pyscf(self):
+    def test_triplet_oxygen(self):
         result = self.run_scf(settings_for("Oxygen (triplet)", basis_set="6-31G"))
         self.assertEqual(open_shell.found_multiplicity(result["dft"]), 3)
         self.assertFalse(open_shell.contaminated(result["dft"]))
-        self.assertLess(abs(self.compare(result)), 2e-6)
+        self.assertAlmostEqual(result["energy"], -150.12775264, delta=2e-6)
         np.testing.assert_allclose(sum(result["dmat_spins"]), result["dmat"])
 
     def test_methylene_is_a_triplet(self):
@@ -240,11 +236,11 @@ class PyFockTest(unittest.TestCase):
     def test_ion_and_hartree_fock(self):
         result = self.run_scf(settings_for("Water cation", xc_functional="HF", auxbasis="def2-universal-jkfit"))
         self.assertEqual((result["dft"].nalpha, result["dft"].nbeta), (5, 4))
-        self.assertLess(abs(self.compare(result)), 2e-6)
+        self.assertAlmostEqual(result["energy"], -74.66860544, delta=2e-6)
         hydroxide = "2\nhydroxide\nO 0 0 0\nH 0 0 0.97\n"  # a closed-shell ion
         result = self.run_scf(settings_for("Water cation", xyz_content=hydroxide, charge=-1, multiplicity=1, spin_polarized=False))
         self.assertFalse(open_shell.is_polarized(result["dft"]))
-        self.assertLess(abs(self.compare(result)), 2e-6)
+        self.assertAlmostEqual(result["energy"], -74.30477271, delta=2e-6)
 
     def test_broken_symmetry_singlet(self):
         settings = settings_for("Stretched hydrogen")
@@ -255,7 +251,7 @@ class PyFockTest(unittest.TestCase):
         self.assertTrue(open_shell.contaminated(dft))
         self.assertGreater(dft.atomic_spin_populations[0], 0.9)
         self.assertLess(dft.atomic_spin_populations[1], -0.9)
-        self.assertLess(abs(self.compare(result)), 2e-6)
+        self.assertAlmostEqual(result["energy"], -0.92904278, delta=2e-6)
         closed = self.run_scf(dict(settings, spin_polarized=False, atomic_moments=None))
         self.assertGreater(closed["energy"], result["energy"] + 0.02)
 
@@ -297,8 +293,7 @@ class PyFockTest(unittest.TestCase):
         settings = settings_for("Stretched hydrogen", xc_functional="PBE")
         result = self.run_scf(settings)
         result["actions"] = [{"kind": "forces"}, {"kind": "dipole"}, {"kind": "cube", "orbital": "spin", "resolution": 20},
-                             {"kind": "cube", "orbital": "alpha:0", "resolution": 20}, {"kind": "cube", "orbital": None, "resolution": 20},
-                             {"kind": "comparison", "xc": PYSCF_XC_FUNCTIONALS["PBE"]}]
+                             {"kind": "cube", "orbital": "alpha:0", "resolution": 20}, {"kind": "cube", "orbital": None, "resolution": 20}]
         scripts = {"input.py": calculation_workflow.build_input_script(result),
                    "optimize.py": build_reproduction_script(
                        xyz_content=settings["xyz_content"], optimizer_name="LBFGS", force_convergence=0.05, functional="PBE",
@@ -317,11 +312,7 @@ class PyFockTest(unittest.TestCase):
                 self.assertEqual(process.returncode, 0, errors)
             for name in ("spin_density_20.cube", "MO_alpha_0_20.cube", "density_20.cube"):
                 self.assertTrue((Path(folder) / "input" / name).is_file(), name)
-        energies = [float(line.split(":")[1]) for line in output["input.py"].splitlines()
-                    if line.startswith(("Total energy (Ha):", "PySCF energy (Ha):"))]
-        self.assertEqual(len(energies), 2)
-        for energy in energies:
-            self.assertAlmostEqual(energy, result["energy"], delta=2e-6)
+        self.assertAlmostEqual(float(output["input.py"].split("Total energy (Ha):")[1].split()[0]), result["energy"], delta=2e-6)
         self.assertIn("Mulliken spin populations:", output["optimize.py"])
 
 
@@ -336,12 +327,11 @@ class ScriptTest(unittest.TestCase):
     def test_every_example_and_option_gives_a_valid_script(self):
         for molecule in OPEN_SHELL_MOLECULES:
             settings = settings_for(molecule, level_shift=0.3, damping=0.2)
-            actions = [{"kind": "comparison", "xc": "PBE,PBE"}, {"kind": "cube", "orbital": "beta:1", "resolution": 30}]
+            actions = [{"kind": "cube", "orbital": "beta:1", "resolution": 30}]
             for gpu in (False, True):
                 script = calculation_workflow.build_input_script({"settings": settings, "actions": actions}, use_gpu=gpu)
                 compile(script, molecule, "exec")
                 self.assertIn("dft.level_shift = 0.3", script)
-                self.assertIn("pyscf_dft.UKS", script)
                 self.assertEqual("Spin-polarized calculations run on the CPU" in script, gpu)
         script = calculation_workflow.build_input_script({"settings": settings_for("Water cation"), "actions": []})
         self.assertIn("charge=1, multiplicity=2)", script)
@@ -389,9 +379,8 @@ class RunnerTest(unittest.TestCase):
         with patch("calculation_workflow.run_scf", side_effect=fake_spin_scf) as restart, \
              patch("calculation_workflow.build_system", return_value=(None, None)), \
              patch("calculation_workflow.generate_cube", return_value="cube text") as cube, \
-             patch("calculation_workflow.calculate_forces", return_value=np.zeros((2, 3))), \
-             patch("calculation_workflow.compare_energy", return_value={"energy": -1.0, "converged": True}) as compare:
-            tasks = [{"kind": "cube", "orbital": "beta:3", "resolution": 30}, {"kind": "comparison"}, {"kind": "forces"}]
+             patch("calculation_workflow.calculate_forces", return_value=np.zeros((2, 3))):
+            tasks = [{"kind": "cube", "orbital": "beta:3", "resolution": 30}, {"kind": "forces"}]
             job = jobs.submit(folder, "properties", {"tasks": tasks, "ncores": 2}, "test")
         self.assertEqual(jobs.read_job(folder, job)["state"], "done")
         self.assertEqual(json.loads((folder / "results.json").read_text())["errors"], [])
@@ -399,7 +388,7 @@ class RunnerTest(unittest.TestCase):
         np.testing.assert_allclose(rebuilt["dmat"], 3.0 * np.eye(11))
         np.testing.assert_allclose(rebuilt["dmat_spins"][1], np.eye(11))
         np.testing.assert_allclose(rebuilt["dft"].mo_coefficients_beta, 2.0 * np.eye(11))
-        np.testing.assert_allclose(compare.call_args[0][0]["dft"].atomic_spin_populations, [1.0, 1.0])
+        np.testing.assert_allclose(rebuilt["dft"].atomic_spin_populations, [1.0, 1.0])
         self.assertEqual(restart.call_args[0][0]["multiplicity"], 3)
         self.assertEqual(restart.call_args.kwargs["start_dmat"].shape, (2, 11, 11))
         self.assertEqual(projects.read_run(folder)["scf_fingerprint"], projects.fingerprint(settings))
@@ -417,11 +406,10 @@ class RunnerTest(unittest.TestCase):
             live = calculation_workflow.run_scf(settings)
             expected = calculation_workflow.calculate_forces(live)
         folder = self.submit(settings, [])
-        jobs.submit(folder, "properties", {"tasks": [{"kind": "forces"}, {"kind": "comparison"}], "ncores": 2}, "test")
+        jobs.submit(folder, "properties", {"tasks": [{"kind": "forces"}], "ncores": 2}, "test")
         record = json.loads((folder / "results.json").read_text())
         self.assertEqual(record["errors"], [])
         np.testing.assert_allclose(record["forces_Ha_per_Bohr"], expected, atol=1e-5)
-        self.assertLess(abs(record["pyscf_reference"]["energy"] - record["total_energy_Ha"]), 2e-6)
 
 
 class PageTest(unittest.TestCase):

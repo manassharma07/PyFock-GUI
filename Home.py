@@ -3,7 +3,7 @@
 Molecules come from the examples, pasted or uploaded XYZ, or PubChem, and can be edited in the
 3D view (select, delete, replace atoms; measure distances, angles and dihedrals). One run either
 computes the energy (single point) or optimizes the geometry with ASE and then computes the
-energy at the optimized structure; properties (forces, dipole, orbitals, density, a PySCF check)
+energy at the optimized structure; properties (forces, dipole, orbitals, density)
 can be added in the same run or later. Forces, the dipole, orbital and density surfaces and the
 optimization trajectory all appear in the same viewer. Atomic charges and localized orbitals (bonds
 and lone pairs) come from the finished SCF too (analysis.py). Ions, radicals, triplets and other open
@@ -28,10 +28,10 @@ from plotly.subplots import make_subplots
 import analysis
 import mol_viewer
 import open_shell
-from calculation_workflow import cpu_reason, density_fitting, dftd3_available, functional_needs, gpu_status, has_pyscf_reference
+from calculation_workflow import cpu_reason, density_fitting, dftd3_available, functional_needs, gpu_status
 from dft_options import (
     BASIS_INFO, BASIS_SETS, D3_DAMPING, D3_DAMPING_LABELS, EXAMPLE_MOLECULE_CHOICES, EXAMPLE_MOLECULES,
-    EXAMPLE_SPIN_STATES, DEFAULT_AUXBASIS_SETS, FUNCTIONAL_INFO, OPEN_SHELL_MOLECULES, PYSCF_XC_FUNCTIONALS, XC_FUNCTIONALS, d3_method, default_auxbasis,
+    EXAMPLE_SPIN_STATES, DEFAULT_AUXBASIS_SETS, FUNCTIONAL_INFO, OPEN_SHELL_MOLECULES, XC_FUNCTIONALS, d3_method, default_auxbasis,
     has_nonlocal_correlation,
 )
 import deployment
@@ -259,7 +259,6 @@ def results_summary(result, homo, lumo):
         "scf_energies_Ha": np.asarray(dft.scf_energies, dtype=float).tolist(),
         "forces_Ha_per_Bohr": None if result["forces"] is None else np.asarray(result["forces"]).tolist(),
         "dipole_Debye": None if result["dipole"] is None else (np.asarray(result["dipole"]) * AU_TO_DEBYE).tolist(),
-        "pyscf_reference": result["comparison"],
         "atomic_charges": result.get("charges") or {},
         "localized_orbitals": analysis.record(result.get("localized")),
     }
@@ -283,7 +282,7 @@ def calculation_archive(result, opt, homo, lumo, python_script, use_gpu):
     settings = result["settings"]
     with_opt = opt is not None and opt["final_xyz"] == settings["xyz_content"]
     signature = hashlib.sha1(repr((python_script, sorted(result["cubes"], key=str), result["forces"] is None,
-                                   result["dipole"] is None, result["comparison"] is None,
+                                   result["dipole"] is None,
                                    analysis.computed(result.get("charges")), list(result.get("localized") or {}),
                                    with_opt and (opt["start_xyz"], opt["elapsed"]), use_gpu)).encode()).hexdigest()
     cached = result.get("archive")
@@ -415,8 +414,6 @@ def queue_run():
         tasks += [{"kind": "charges", "method": method} for method in analysis.CHARGE_METHODS]
     if "Bonds & lone pairs" in also:
         tasks.append(localize_task())
-    if "PySCF check" in also and has_pyscf_reference(st.session_state.get("ds_xc")):
-        tasks.append({"kind": "comparison"})
     queue(*tasks)
 
 
@@ -709,7 +706,7 @@ def optimize_task(area, turn):
 
 
 def property_task(task, area, turn):
-    from calculation_workflow import calculate_dipole, calculate_forces, compare_energy, generate_cube
+    from calculation_workflow import calculate_dipole, calculate_forces, generate_cube
     result = st.session_state.get("ds_result")
     if result is None:
         return
@@ -783,15 +780,6 @@ def property_task(task, area, turn):
             result["localized"][name] = value
             action.update(analysis.localize_action(value))
             note_in_history(result, "Analysis", analysis.summary(result["charges"], result["localized"]))
-    elif kind == "comparison":
-        if result["comparison"] is not None:
-            return
-        label = "Running the PySCF reference calculation"
-        action = {"kind": "comparison", "xc": PYSCF_XC_FUNCTIONALS.get(result["settings"]["xc_functional"], "HF")}
-        compute = lambda: compare_energy(result, PYSCF_XC_FUNCTIONALS)  # noqa: E731
-
-        def save(value):
-            result["comparison"] = value
     else:
         return
     turn.take()  # only here: what was computed before is shown without waiting
@@ -1326,13 +1314,11 @@ with work_col:
             if multiplicity is None:
                 st.caption("The SCF finds the multiplicity for the starting structure, and every step of the path keeps it.")
         also_choices = ["Forces", "Dipole", "HOMO & LUMO", "Density", *(["Spin density"] if spin_polarized else []),
-                        "Charges", "Bonds & lone pairs", "PySCF check"]
+                        "Charges", "Bonds & lone pairs"]
         st.session_state.ds_also = [item for item in st.session_state.ds_also or [] if item in also_choices]
         st.pills("Then compute at the optimized structure" if optimizing else "Also compute after the SCF", also_choices,
                  selection_mode="multi", key="ds_also", on_change=_store, args=("ds_also",),
                  help="Selected properties are computed right after the SCF. You can also add them later from the tabs.")
-        if "PySCF check" in (st.session_state.ds_also or []) and not has_pyscf_reference(xc_now):
-            st.caption(f":orange[PySCF does not have {xc_now}, so the PySCF check is skipped.]")
         if LOCAL:
             duplicate = st.session_state.get("ds_duplicate")
             if duplicate and duplicate["fingerprint"] != (fp_opt if optimizing else fp_scf):
@@ -1352,11 +1338,11 @@ with work_col:
 
     # ------------------------------------------------------------ results
     (summary_tab, optimization_tab, orbitals_tab, bonds_tab, charges_tab, spin_tab, convergence_tab, forces_tab, dipole_tab,
-     benchmark_tab, data_tab, history_tab, learn_tab) = st.tabs([
+     data_tab, history_tab, learn_tab) = st.tabs([
         ":material/insights: Summary", ":material/route: Optimization", ":material/stacked_line_chart: Orbitals",
         ":material/join_inner: Bonds & lone pairs", ":material/add_circle: Charges", ":material/swap_vert: Spin",
         ":material/trending_down: Convergence", ":material/arrow_outward: Forces", ":material/north_east: Dipole",
-        ":material/balance: Benchmark", ":material/description: Data", ":material/history: History", ":material/school: Learn"])
+        ":material/description: Data", ":material/history: History", ":material/school: Learn"])
     need_run = "Run the SCF to see this. Everything here uses the saved result, so changing plots never repeats the SCF."
 
     with summary_tab:
@@ -1392,9 +1378,6 @@ with work_col:
                 extra.append(("Dipole |μ|", f"{np.linalg.norm(result['dipole']) * AU_TO_DEBYE:.4f} D"))
             if result["forces"] is not None:
                 extra.append(("Largest |F|", f"{np.linalg.norm(result['forces'], axis=1).max():.2e} Ha/Bohr"))
-            if result["comparison"] is not None:
-                reference = result["energy"] - result.get("dispersion_energy", 0.0)
-                extra.append(("PySCF |ΔE|", f"{abs(result['comparison']['energy'] - reference) * 1000:.6f} mHa"))
             if extra:
                 for column, (label, value) in zip(st.columns(len(extra)), extra):
                     column.metric(label, value)
@@ -1914,32 +1897,6 @@ with work_col:
                 st.latex(r"\mu_\alpha = \sum_A Z_A R_{A\alpha} - \sum_{ij} D_{ji}\langle\chi_i|r_\alpha|\chi_j\rangle, \qquad \alpha\in\{x,y,z\}")
                 st.markdown("In atomic units, the dipole is the nuclear contribution minus the electronic contribution. **Zₐ** is the nuclear charge (the effective ionic charge when using an ECP), **Rₐ** is the nuclear position, and **ρ** is the electron number density. **D** is the saved density matrix and **χᵢ** are the atomic basis functions; PyFock evaluates their position integrals without rerunning SCF. Coordinates are measured from the XYZ origin, in Bohr.")
                 st.latex(r"1\ e a_0 = 2.541746473\ \mathrm{Debye}, \qquad |\boldsymbol{\mu}|=\sqrt{\mu_x^2+\mu_y^2+\mu_z^2}")
-
-    with benchmark_tab:
-        if result is None:
-            st.info(need_run)
-        elif result["comparison"] is None:
-            fitted = density_fitting(result["settings"])
-            st.markdown(f"Repeat the same calculation (molecule, basis, {'auxiliary basis' if fitted else 'no density fitting'}, functional, "
-                        "grid level) with **PySCF**, an established code, to check PyFock's energy.")
-            if has_pyscf_reference(result["settings"]["xc_functional"]):
-                st.button("Compare with PySCF", icon=":material/balance:", on_click=queue, args=({"kind": "comparison"},))
-            else:
-                st.info(f"PySCF does not have {result['settings']['xc_functional']}, so there is nothing to compare with.")
-        else:
-            comparison = result["comparison"]
-            reference = result["energy"] - result.get("dispersion_energy", 0.0)
-            columns = st.columns(2)
-            columns[0].metric("PySCF energy", f"{comparison['energy']:.8f} Ha")
-            columns[1].metric("Absolute energy difference", f"{abs(comparison['energy'] - reference) * 1000:.6f} mHa")
-            if not comparison["converged"]:
-                st.warning("The PySCF reference did not converge.")
-            if result["settings"]["dispersion"]:
-                st.caption("PySCF runs without D3 here, so it is compared with PyFock's energy without the D3 term.")
-            st.caption("Differences of a few µHa come from grids and density-fitting details; much larger ones point to different settings or a convergence problem.")
-            if polarized:
-                st.caption("An open shell can have several SCF solutions, for example with an unpaired electron in another orbital. PySCF starts from "
-                           "PyFock's multiplicity and spin populations, but it can still end in another solution, which then has another energy.")
 
     with data_tab:
         if result is None:

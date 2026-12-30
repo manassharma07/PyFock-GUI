@@ -1,4 +1,4 @@
-"""The functional lists against PyFock and PySCF, and calculations with and without density fitting (real PyFock runs)."""
+"""The functional lists against PyFock, and calculations with and without density fitting (real PyFock runs)."""
 import contextlib
 import io
 import os
@@ -14,7 +14,7 @@ import calculation_workflow as workflow
 import projects
 from dft_options import (
     D3_DAMPING, D3_DAMPING_LABELS, EMBEDDING_EXAMPLES, EMBEDDING_FUNCTIONALS, EXAMPLE_MOLECULES, FUNCTIONAL_INFO,
-    GRID_RESPONSE_FUNCTIONALS, PYSCF_XC_FUNCTIONALS, XC_FUNCTIONALS, d3_method, default_auxbasis, has_nonlocal_correlation,
+    GRID_RESPONSE_FUNCTIONALS, XC_FUNCTIONALS, d3_method, default_auxbasis, has_nonlocal_correlation,
 )
 from embedding_workflow import build_embedding_script, detect_fragments, parse, run_embedding
 from geometry_optimization import build_reproduction_script, calculator_options, run_optimization
@@ -51,8 +51,6 @@ class OptionListTest(unittest.TestCase):
                 if isinstance(value, str) and name not in ("HF", "Skala-1.1"):
                     ids = XC.resolve_functional(value)
                     self.assertEqual(has_nonlocal_correlation(name), XC.get_nonlocal_correlation(ids) is not None)
-                    if name in PYSCF_XC_FUNCTIONALS and name not in ("B3LYP", "PBE0"):
-                        self.assertEqual(PYSCF_XC_FUNCTIONALS[name], ",".join(str(i) for i in ids))
 
     def test_d3_is_offered_only_where_it_does_not_count_dispersion_twice(self):
         self.assertLessEqual(set(D3_DAMPING), set(XC_FUNCTIONALS))
@@ -93,7 +91,7 @@ class OptionListTest(unittest.TestCase):
 
 
 class CalculationTest(unittest.TestCase):
-    def test_energies_agree_with_pyscf_with_and_without_density_fitting(self):
+    def test_energies_with_and_without_density_fitting(self):
         for xc in ("CAM-B3LYP", "wB97X-V", "HF"):
             energies = {}
             for fitted in (True, False):
@@ -101,15 +99,9 @@ class CalculationTest(unittest.TestCase):
                     result = quiet(workflow.run_scf, settings(xc, fitted))
                     self.assertTrue(result["dft"].converged)
                     self.assertEqual(bool(result["dft"].isDF), fitted)
-                    self.assertAlmostEqual(quiet(workflow.compare_energy, result, PYSCF_XC_FUNCTIONALS)["energy"], result["energy"], delta=1e-6)
                     energies[fitted] = result["energy"]
             self.assertNotEqual(energies[True], energies[False])
             self.assertAlmostEqual(energies[True], energies[False], delta=1e-3)  # the fitting error in STO-3G
-
-    def test_functional_without_a_pyscf_counterpart(self):
-        self.assertFalse(workflow.has_pyscf_reference("rVV10"))
-        with self.assertRaisesRegex(ValueError, "PySCF does not have rVV10"):
-            workflow.compare_energy({"settings": settings("rVV10")}, PYSCF_XC_FUNCTIONALS)
 
     def test_scan_forces_add_up_to_zero(self):
         self.assertTrue(all("SCAN" in name for name in GRID_RESPONSE_FUNCTIONALS))
@@ -140,12 +132,11 @@ class CalculationTest(unittest.TestCase):
         for xc, fitted in (("HSE06", False), ("SCAN", True)):
             with self.subTest(xc=xc):
                 result = quiet(workflow.run_scf, settings(xc, fitted))
-                result["actions"] = [{"kind": "forces"}, {"kind": "comparison", "xc": PYSCF_XC_FUNCTIONALS[xc]}]
+                result["actions"] = [{"kind": "forces"}]
                 script = workflow.build_input_script(result)
                 self.assertIn(f"dft.isDF = {fitted}", script)
                 output = run_script(script)
-                for label in ("Total energy (Ha):", "PySCF energy (Ha):"):
-                    self.assertAlmostEqual(float(output.split(label)[1].split()[0]), result["energy"], delta=1e-6)
+                self.assertAlmostEqual(float(output.split("Total energy (Ha):")[1].split()[0]), result["energy"], delta=1e-6)
 
     def test_optimization_script_without_density_fitting(self):
         s = settings("HSE06", False)

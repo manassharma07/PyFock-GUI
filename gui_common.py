@@ -20,6 +20,7 @@ CHEMRXIV_URL = f"https://pubs.acs.org/jpcafh/article/doi/10.1021/acs.jpca.6c0372
 
 
 PYFOCK_ICON = Path(__file__).resolve().parent / "logo_pyfock_icon.png"  # the image part of the logo
+PYFOCK_LOGO = Path(__file__).resolve().parent / "logo_crysx_pyfock_dark_mode_landscape_transparent.png"
 LOGO_TEXT_LIGHT_THEME = "#04214e"  # navy of the "PyFock" lettering in the square brand logo
 LOGO_TEXT_MASK = Path(__file__).resolve().parent / "logo_pyfock_text_mask.png"
 
@@ -227,7 +228,7 @@ def render_sidebar():
         embed_background_video()
 
     st.logo(
-        "logo_crysx_pyfock_dark_mode_landscape_transparent.png",
+        str(PYFOCK_LOGO),
         size="large",
         link="https://github.com/manassharma07/pyfock",
     )
@@ -266,7 +267,6 @@ def render_sidebar():
 * D3 dispersion, GPU-ready input scripts
 * Frozen-density embedding and subsystem DFT
 * Visualize HOMO, LUMO, density
-* Compare with PySCF
 * Download cube files, trajectories & scripts
 * Interactive 3D visualization
 * Calculate molecular integrals

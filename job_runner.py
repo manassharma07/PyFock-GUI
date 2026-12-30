@@ -5,7 +5,7 @@ it exists, so the GUI can show progress, and a run that is stopped halfway keeps
 
     structure.xyz, input.py          at the start (input.py is rewritten with each new property)
     output.txt                       PyFock's output, line by line as it is printed
-    results.json                     energies, orbitals, spin state, convergence, forces, dipole, PySCF check,
+    results.json                     energies, orbitals, spin state, convergence, forces, dipole,
                                      atomic charges, localized orbitals
     density_matrix.npy, mo_coefficients.npy, orbital_energies.csv (and density_matrix.csv if small;
                                      of a spin-polarized run, the arrays hold the alpha and the beta part)
@@ -89,7 +89,7 @@ def scf_record(result):
         "mo_occupations": None if spin else np.asarray(dft.mo_occupations, dtype=float).tolist(),
         "spin": spin,
         "scf_energies_Ha": np.asarray(dft.scf_energies, dtype=float).tolist(),
-        "forces_Ha_per_Bohr": None, "dipole_au": None, "pyscf_reference": None,
+        "forces_Ha_per_Bohr": None, "dipole_au": None,
         "atomic_charges": {}, "localized_orbitals": {},
         "actions": [], "cubes": [], "errors": [],
     }
@@ -220,7 +220,6 @@ def _symbols(record):
 def run_properties(run_dir, record, tasks, source, use_gpu):
     """Compute each task, saving it (and results.json) as soon as it is ready. A failure is noted
     in results.json "errors" and the other tasks still run."""
-    from dft_options import PYSCF_XC_FUNCTIONALS
     import pandas as pd
     run_dir = Path(run_dir)
     log = run_dir / "output.txt"
@@ -287,14 +286,6 @@ def run_properties(run_dir, record, tasks, source, use_gpu):
                 projects.write_text(folder / f"{analysis.file_stem(name)}.csv", analysis.orbitals_table(entry, _symbols(record)).to_csv(index=False))
                 found.update(analysis.record({name: entry}))
                 action = analysis.localize_action(entry)
-            elif kind == "comparison":
-                if record["pyscf_reference"] is not None:
-                    continue
-                label = "Running the PySCF reference calculation"
-                with capture(log, label):
-                    comparison = calculation_workflow.compare_energy(source.get(), PYSCF_XC_FUNCTIONALS)
-                record["pyscf_reference"] = {"energy": float(comparison["energy"]), "converged": bool(comparison["converged"])}
-                action = {"kind": "comparison", "xc": PYSCF_XC_FUNCTIONALS.get(record["settings"]["xc_functional"], "HF")}
             else:
                 continue
             record["errors"] = [e for e in record["errors"] if e.get("task") != key]

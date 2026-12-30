@@ -25,7 +25,7 @@ def fake_scf(settings):
     )
     dispersion = -0.0012 if settings.get("dispersion") else 0.0
     return dict(settings=dict(settings), dft=dft, mol=None, basis=SimpleNamespace(bfs_nao=7), dmat=np.eye(7),
-                energy=-76.35 + dispersion, elapsed=0.02, actions=[], cubes={}, forces=None, dipole=None, comparison=None, charges={}, localized={},
+                energy=-76.35 + dispersion, elapsed=0.02, actions=[], cubes={}, forces=None, dipole=None, charges={}, localized={},
                 log="SCF done", dispersion_energy=dispersion, ran_on_gpu=False)
 
 
@@ -81,8 +81,7 @@ class HomePageTest(unittest.TestCase):
         with patch("calculation_workflow.run_scf", side_effect=fake_scf) as scf, \
              patch("calculation_workflow.calculate_dipole", return_value=np.array([0.0, 0.0, 0.7])) as dipole, \
              patch("calculation_workflow.calculate_forces", return_value=np.array([[0.0, 0.0, 0.02], [0.0, 0.01, -0.01], [0.0, -0.01, -0.01]])) as forces, \
-             patch("calculation_workflow.generate_cube", return_value=cube_text) as cube, \
-             patch("calculation_workflow.compare_energy", return_value={"energy": -76.3500004, "converged": True}) as pyscf:
+             patch("calculation_workflow.generate_cube", return_value=cube_text) as cube:
             app = AppTest.from_file(PAGE).run(timeout=60)
             self.assertFalse(app.exception)
             self.pills(app).set_value(["Dipole", "HOMO & LUMO"]).run()
@@ -106,9 +105,6 @@ class HomePageTest(unittest.TestCase):
             self.button(app, "Compute forces").click().run()
             self.assertFalse(app.exception)
             self.assertEqual(forces.call_count, 1)
-            self.button(app, "Compare with PySCF").click().run()
-            self.assertFalse(app.exception)
-            self.assertEqual(pyscf.call_count, 1)
             self.button(app, "Density").click().run()
             self.assertFalse(app.exception)
             self.assertEqual(cube.call_count, 3)
@@ -117,7 +113,7 @@ class HomePageTest(unittest.TestCase):
             self.assertEqual(scf.call_count, 1)
 
             kinds = [a["kind"] for a in app.session_state.ds_result["actions"]]
-            self.assertEqual(sorted(set(kinds)), ["comparison", "cube", "dipole", "forces"])
+            self.assertEqual(sorted(set(kinds)), ["cube", "dipole", "forces"])
             script = build_input_script(app.session_state.ds_result)
             compile(script, "<download>", "exec")
             for call in ("DFT_Grad(dft)", "get_dipole_moment", "write_density_cube", "write_orbital_cube"):
@@ -228,8 +224,7 @@ class HomePageTest(unittest.TestCase):
             self.assertEqual(app.session_state.ds_xyz_custom, opt["final_xyz"])
 
     def test_functionals_density_fitting_and_the_auxiliary_basis(self):
-        with patch("calculation_workflow.run_scf", side_effect=fake_scf) as scf, \
-             patch("calculation_workflow.compare_energy", return_value={"energy": -76.35, "converged": True}) as pyscf:
+        with patch("calculation_workflow.run_scf", side_effect=fake_scf) as scf:
             app = AppTest.from_file(PAGE).run(timeout=60)
             options = app.selectbox(key="ds_xc").options
             for label in ("CAM-B3LYP · RS hybrid", "wB97M-V · RS hybrid + VV10", "SCAN · meta-GGA", "TPSSh · Hybrid"):
@@ -238,12 +233,8 @@ class HomePageTest(unittest.TestCase):
 
             app.selectbox(key="ds_xc").set_value("wB97M-rV").run()  # exact exchange is fitted too
             self.assertEqual(app.session_state.ds_aux, "def2-universal-jkfit")
-            self.pills(app).set_value(["PySCF check"]).run()
-            self.assertTrue(any("PySCF does not have wB97M-rV" in c.value for c in app.caption))
             self.button(app, "Run SCF").click().run()
             self.assertFalse(app.exception, app.exception)
-            self.assertEqual(pyscf.call_count, 0)
-            self.assertTrue(any("nothing to compare with" in i.value for i in app.info))
 
             app.selectbox(key="ds_xc").set_value("PBE").run()
             self.assertEqual(app.session_state.ds_aux, "def2-universal-jfit")
@@ -257,7 +248,6 @@ class HomePageTest(unittest.TestCase):
             self.button(app, "Run SCF").click().run()
             self.assertFalse(app.exception, app.exception)
             self.assertFalse(scf.call_args[0][0]["density_fitting"])
-            self.assertEqual(pyscf.call_count, 1)  # still ticked, and PySCF has PBE0
             self.assertEqual([row["RI"] for row in app.session_state.ds_history], ["on", "off"])
             self.assertTrue(any("no density fitting" in c.value and "Completed calculation" in c.value for c in app.caption))
             self.assertIn("dft.isDF = False", build_input_script(app.session_state.ds_result))
@@ -366,8 +356,7 @@ class HomePageTest(unittest.TestCase):
                                            max_iterations=20, ncores=1, use_sao_basis=True, dispersion=dispersion))
                     for action in [None, {"kind": "dipole"}, {"kind": "forces"},
                                    {"kind": "cube", "orbital": 0, "resolution": 30},
-                                   {"kind": "cube", "orbital": None, "resolution": 40},
-                                   {"kind": "comparison", "xc": functional}]:
+                                   {"kind": "cube", "orbital": None, "resolution": 40}]:
                         result["actions"] = [] if action is None else [action]
                         script = build_input_script(result, use_gpu=gpu)
                         compile(script, "<download>", "exec")
