@@ -392,6 +392,7 @@ def saved_result(run):
         settings=record["settings"], dft=dft, mol=None, basis=SimpleNamespace(bfs_nao=record["basis_functions"]),
         energy=record["total_energy_Ha"], dmat=None, elapsed=record["wall_time_s"], actions=record.get("actions", []),
         cubes=cubes, cube_order=order, focus=focus, forces=None if forces is None else np.asarray(forces, dtype=float),
+        forces_source=record.get("forces_source"),
         dipole=None if dipole is None else np.asarray(dipole, dtype=float),
         log=None, dispersion_energy=record.get("dispersion_energy_Ha", 0.0), ran_on_gpu=record.get("ran_on_gpu", False),
         gpu_requested=record.get("gpu_requested", False), errors=record.get("errors", []), run=run, path=folder,

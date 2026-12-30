@@ -30,14 +30,17 @@ def fake_scf(settings):
 
 
 def fake_optimization(settings, on_step=None):
+    """Three steps that end with the energy of fake_scf, as a real optimization and the SCF after it agree."""
+    from pyfock import Data
+    last_energy = fake_scf(settings)["energy"] * Data.au2eVFactor
     start = np.array([[0.0, 0.0, 0.2], [0.0, 0.9, -0.5], [0.0, -0.9, -0.5]])
     final = np.array([[0.0, 0.0, 0.12], [0.0, 0.76, -0.47], [0.0, -0.76, -0.47]])
     frames, records = [], []
     for cycle, t in enumerate((0.0, 0.6, 1.0)):
         positions = start + (final - start) * t
         forces = (final - positions) * 2 + 1e-3
-        frames.append({"positions": positions, "energy_ev": -2070.0 - t, "forces_ev": forces})
-        records.append({"Cycle": cycle, "Energy (eV)": -2070.0 - t, "Maximum Force (eV/Å)": float(np.linalg.norm(forces, axis=1).max()),
+        frames.append({"positions": positions, "energy_ev": last_energy + 1 - t, "forces_ev": forces})
+        records.append({"Cycle": cycle, "Energy (eV)": last_energy + 1 - t, "Maximum Force (eV/Å)": float(np.linalg.norm(forces, axis=1).max()),
                         "SCF Iterations": 8})
         if on_step:
             on_step(records)
@@ -178,6 +181,46 @@ class HomePageTest(unittest.TestCase):
             self.assertEqual(scf.call_count, 1)
             self.assertEqual(app.session_state.ds_result["actions"], [{"kind": "dipole"}])
 
+    def test_arrows_of_negligible_dipoles_and_forces(self):
+        """Numerical noise gets no arrow (nor a button for it), and small forces get small arrows."""
+        debye, ev_per_ang = 2.541746473, 27.211386245988 / 0.529177210903
+        pattern = np.array([[0.0, 0.0, 1.0], [0.0, 0.5, -0.5], [0.0, -0.5, -0.5]])  # the largest force has length 1
+        with patch("calculation_workflow.run_scf", side_effect=fake_scf), patch("mol_viewer.scene") as scene:
+            app = AppTest.from_file(PAGE).run(timeout=60)
+            self.button(app, "Run SCF").click().run()
+
+            def show(**values):
+                app.session_state.ds_result.update(values)
+                app.run()
+                self.assertFalse(app.exception, app.exception)
+                layers = {layer["id"]: layer for layer in scene.call_args.kwargs["layers"]}
+                return layers, " ".join(c.value for c in app.caption)
+
+            def longest(layers):
+                return max(float(np.linalg.norm(a["end"] - a["start"])) for a in layers["forces"]["arrows"])
+
+            # Benzene's dipole, zero by symmetry, as PyFock returns it; then both sides of the cutoff.
+            for dipole, drawn in (([-6e-8, -1e-7, -1e-10], False), ([0, 0, 0.0009], False), ([0, 0, 0.0011], True), ([0, 0, 1.8], True)):
+                layers, captions = show(dipole=np.array(dipole) / debye)
+                self.assertEqual("dipole" in layers, drawn, dipole)
+                self.assertEqual("orange μ arrow" in captions, drawn, dipole)
+                self.assertEqual("dipole is effectively zero" in captions, not drawn, dipole)
+
+            layers, captions = show(forces=pattern * 0.0009 / ev_per_ang)
+            self.assertNotIn("forces", layers)
+            self.assertIn("All forces are effectively zero", captions)
+            lengths = {}
+            for largest in (0.02, 0.1, 5.0):
+                layers, captions = show(forces=pattern * largest / ev_per_ang)
+                self.assertEqual(len(layers["forces"]["arrows"]), 3)
+                self.assertNotIn("All forces are effectively zero", captions)
+                lengths[largest] = longest(layers)
+            self.assertAlmostEqual(lengths[0.1], lengths[5.0])  # full length from 0.1 eV/Å upward
+            self.assertAlmostEqual(lengths[0.02], 0.2 * lengths[5.0])
+            # One atom without a force beside others with one: no stray label on it.
+            layers, _ = show(forces=np.array([[0, 0, 1.0], [0, 0, -1.0], [0, 1e-5, 0]]) / ev_per_ang)
+            self.assertEqual([label["text"] for label in layers["forces"]["labels"]], ["F1", "F2"])
+
     def test_geometry_optimization_then_properties_at_the_optimized_structure(self):
         with patch("geometry_optimization.run_optimization", side_effect=fake_optimization) as optimize, \
              patch("calculation_workflow.run_scf", side_effect=fake_scf) as scf, \
@@ -200,7 +243,9 @@ class HomePageTest(unittest.TestCase):
             self.assertEqual(scf.call_count, 1)
             self.assertEqual(scf.call_args[0][0]["xyz_content"], opt["final_xyz"])
             self.assertEqual(dipole.call_count, 1)
-            self.assertEqual([row["Task"] for row in app.session_state.ds_history], ["Optimization", "SCF"])
+            history = app.session_state.ds_history
+            self.assertEqual([row["Task"] for row in history], ["Optimization", "SCF"])
+            self.assertAlmostEqual(history[0]["Energy (Ha)"], history[1]["Energy (Ha)"], places=8)  # the same structure and method
             # The force target belongs to the force axis; on the energy axis its label would stretch that axis to 0 eV.
             progress = next(f for f in self.charts(app) if "yaxis2" in f["layout"])
             self.assertEqual([(a["text"], a["yref"]) for a in progress["layout"]["annotations"]], [("force target", "y2")])
@@ -222,6 +267,45 @@ class HomePageTest(unittest.TestCase):
             self.assertFalse(self.button(app, "Use optimized structure").disabled)
             self.button(app, "Use optimized structure").click().run()
             self.assertEqual(app.session_state.ds_xyz_custom, opt["final_xyz"])
+
+    def test_forces_of_the_optimization_are_shown_without_computing_them_again(self):
+        from pyfock import Data
+        shift = 0.0
+
+        def scf(settings):
+            result = fake_scf(settings)
+            return dict(result, energy=result["energy"] + shift)
+
+        def optimize():
+            app = AppTest.from_file(PAGE).run(timeout=60)
+            next(r for r in app.radio if r.label == "Task").set_value("Optimize geometry").run()
+            self.button(app, "Optimize geometry").click().run()
+            self.assertFalse(app.exception, app.exception)
+            return app, any(b.label == "Compute forces" for b in app.button)
+
+        with patch("geometry_optimization.run_optimization", side_effect=fake_optimization), \
+             patch("calculation_workflow.run_scf", side_effect=scf), patch("calculation_workflow.calculate_forces") as calculate:
+            app, offered = optimize()
+            self.assertFalse(offered)
+            result = app.session_state.ds_result
+            np.testing.assert_allclose(result["forces"] * Data.au2eVFactor / Data.Bohr2AngsFactor,
+                                       app.session_state.ds_opt["frames"][-1]["forces_ev"])
+            self.assertEqual(result["actions"], [{"kind": "forces"}])  # so the downloaded script calculates them too
+            self.assertAlmostEqual(app.session_state.ds_history[1]["max |F| (Ha/Bohr)"], np.linalg.norm(result["forces"], axis=1).max())
+            self.assertTrue(any("From the last step of the geometry optimization" in c.value for c in app.caption))
+
+            # Another functional at the same structure: these forces are not its own.
+            next(r for r in app.radio if r.label == "Task").set_value("Single point").run()
+            app.selectbox(key="ds_xc").set_value("PBE").run()
+            self.button(app, "Run SCF").click().run()
+            self.assertFalse(app.exception, app.exception)
+            self.assertIsNone(app.session_state.ds_result["forces"])
+
+            shift = -0.01  # the SCF finds another electronic state than the optimization
+            app, offered = optimize()
+            self.assertTrue(offered)
+            self.assertIsNone(app.session_state.ds_result["forces"])
+            calculate.assert_not_called()
 
     def test_functionals_density_fitting_and_the_auxiliary_basis(self):
         with patch("calculation_workflow.run_scf", side_effect=fake_scf) as scf:

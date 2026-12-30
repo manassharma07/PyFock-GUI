@@ -37,7 +37,7 @@ from dft_options import (
 import deployment
 import local_mode
 import projects
-from geometry_optimization import MAX_OPTIMIZATION_CYCLES, OPTIMIZER_HELP, OPTIMIZERS, build_reproduction_script
+from geometry_optimization import MAX_OPTIMIZATION_CYCLES, OPTIMIZER_HELP, OPTIMIZERS, build_reproduction_script, final_forces
 from gui_common import DOCS_URL, PYFOCK_ICON, WEBSITE_URL, calculation_turn, page_title, render_sidebar
 from shared_server import capture_output
 
@@ -55,6 +55,9 @@ HA_TO_EV = HARTREE_IN["eV"]
 AU_TO_DEBYE = 2.541746473
 HA_PER_BOHR_TO_EV_PER_ANG = HA_TO_EV / 0.529177210903
 VIEWER_HEIGHT = 540
+MIN_DIPOLE_ARROW = 1e-3              # Debye; a smaller dipole is numerical noise, so its direction means nothing
+MIN_FORCE_ARROW = 1e-3               # eV/Å, the tightest target of the geometry optimizer; smaller forces get no arrow
+FULL_FORCE_ARROW = 0.1               # eV/Å, its loosest target; the arrows shrink when every force is smaller than this
 MAX_VIEWER_SURFACES = 6              # always kept in the 3D view; more while they are small enough to send to the browser
 MAX_VIEWER_POINTS = 1_500_000
 MAX_LOCALIZED_CUBES = 40             # "Draw all"
@@ -63,9 +66,13 @@ NEGATIVE_CHARGE, POSITIVE_CHARGE = "#e45756", "#4c78a8"  # as in maps of the ele
 CHARGE_CHIPS = {-1: "#c23b3b", 0: "#5f6368", 1: "#2f6db3"}  # the same in darker shades, for white text on them
 CENTRE_CHIP = "#7a4fc0"
 TASKS = ["Single point", "Optimize geometry"]
+# On your own computer, calculations belong to a project on disk and run through a queue of
+# background processes (local_mode.py); the hosted app keeps one session's results in memory.
+LOCAL = not deployment.hosted()
+DEFAULT_XC, DEFAULT_BASIS = deployment.DEFAULT_METHOD[deployment.mode()]
 DEFAULTS = {
-    "ds_molecule": "Water", "ds_xyz_custom": "", "ds_xc": "LDA", "ds_basis": "sto-3g", "ds_ao": "SAO",
-    "ds_aux": "def2-universal-jfit", "ds_df": True, "ds_grid": 3, "ds_guess": "sano", "ds_conv": 1e-6, "ds_maxit": 20,
+    "ds_molecule": "Water", "ds_xyz_custom": "", "ds_xc": DEFAULT_XC, "ds_basis": DEFAULT_BASIS, "ds_ao": "SAO",
+    "ds_aux": default_auxbasis(DEFAULT_XC), "ds_df": True, "ds_grid": 3, "ds_guess": "sano", "ds_conv": 1e-6, "ds_maxit": 20,
     "ds_level_shift": 0.0, "ds_damping": 0.0,
     "ds_charge_methods": list(analysis.CHARGE_METHODS), "ds_charge_view": "mulliken", "ds_loc_scheme": "pipek_mezey", "ds_loc_cores": False,
     "ds_also": [], "ds_res": 40, "ds_arrow_scale": 1.0, "ds_unit": "Ha", "ds_orbital": None,
@@ -73,9 +80,8 @@ DEFAULTS = {
     "ds_d3": False, "ds_d3_damping": "d3bj", "ds_d3_atm": False, "ds_gpu": False,
     "ds_pubchem_query": "", "ds_pubchem_kind": "Name or CID",
 }
-# On your own computer, calculations belong to a project on disk and run through a queue of
-# background processes (local_mode.py); the hosted app keeps one session's results in memory.
-LOCAL = not deployment.hosted()
+# The local defaults up to version 0.1.0, which projects from that time do not name (see below).
+FORMER_METHOD = {"ds_xc": "LDA", "ds_basis": "sto-3g", "ds_aux": "def2-universal-jfit"}
 
 st.markdown(
     """
@@ -162,6 +168,12 @@ if LOCAL:
     project = local_mode.project()
     if st.session_state.pop("lm_fresh_open", False):  # just opened: its saved settings and structure
         local_mode.apply_page_state(project.state())
+        # A project saves only the settings that were changed, plus its method from here on: one that has runs but names
+        # no method used the former defaults, and keeps them so that it still opens with its results.
+        _method = FORMER_METHOD if project.runs() else DEFAULTS
+        for _key in FORMER_METHOD:
+            if "_keep_" + _key not in st.session_state:
+                st.session_state["_keep_" + _key] = _method[_key]
     _applied = st.session_state.pop("lm_apply_structure", None)  # an optimization of this session finished
     if _applied:
         set_custom_structure(_applied["xyz"], _applied["notice"], open_shell.fields(_applied["settings"]))
@@ -203,6 +215,14 @@ def forces_supported(dft):
     # PyFock's analytical gradient (DFT_Grad) covers every functional offered here, with or without
     # density fitting. It only needs a converged SCF.
     return bool(dft.converged)
+
+
+def use_optimization_forces(result, opt):
+    """Give the SCF at an optimized structure the forces that the optimization's last step calculated there."""
+    if result["forces"] is None and forces_supported(result["dft"]):
+        forces = final_forces(opt, result["energy"], open_shell.found_multiplicity(result["dft"]), result["settings"]["conv_crit"])
+        if forces is not None:
+            result["forces"], result["forces_source"] = forces, "optimization"
 
 
 def forces_table(forces, symbols):
@@ -641,6 +661,12 @@ def run_scf_task(area, turn):
             dft = completed["dft"]
             completed["history_row"] = history_row("SCF", completed["energy"], open_shell.gap(dft), dft.niter, dft.converged,
                                                    completed["elapsed"], completed["ran_on_gpu"], open_shell.found_multiplicity(dft))
+            opt = st.session_state.get("ds_opt")
+            if opt is not None and {**opt["settings"], **settings} == {**opt["settings"], "xyz_content": opt["final_xyz"], "ncores": settings["ncores"]}:
+                use_optimization_forces(completed, opt)  # the same method at the structure it ended with
+                if completed["forces"] is not None:
+                    completed["actions"].append({"kind": "forces"})
+                    note_in_history(completed, "max |F| (Ha/Bohr)", float(np.linalg.norm(completed["forces"], axis=1).max()))
             st.session_state.ds_result = completed
             st.session_state.pop("ds_error", None)
             verdict = "converged" if dft.converged else "did not converge"
@@ -652,7 +678,7 @@ def run_scf_task(area, turn):
 
 def optimize_task(area, turn):
     from calculation_workflow import use_gpu_for
-    from geometry_optimization import run_optimization
+    from geometry_optimization import run_optimization, to_hartree
     turn.take()
     opt_settings = dict(settings, optimizer=st.session_state.ds_optimizer, fmax=float(st.session_state.ds_fmax),
                         max_cycles=int(st.session_state.ds_max_cycles))
@@ -694,7 +720,7 @@ def optimize_task(area, turn):
             outcome.update(settings=opt_settings, start_xyz=molecule_xyz, start_choice=st.session_state.ds_molecule,
                            final_xyz=final_xyz, pyfock_log=pyfock_log, ran_on_gpu=on_gpu, gpu_requested=gpu_wanted)
             st.session_state.ds_opt = outcome
-            history_row("Optimization", records[-1]["Energy (eV)"] / HA_TO_EV, None, cycles, outcome["converged"],
+            history_row("Optimization", to_hartree(records[-1]["Energy (eV)"]), None, cycles, outcome["converged"],
                         outcome["elapsed"], on_gpu, outcome.get("multiplicity", settings["multiplicity"]))
             verdict = "converged" if outcome["converged"] else "stopped before converging"
             status.update(label=f"Geometry optimization {verdict} after {cycles} cycles · {outcome['elapsed']:.1f} s",
@@ -986,6 +1012,8 @@ if LOCAL:
         st.session_state.lm_opt_run = str(result["path"])
     opt = local_mode.saved_optimization(st.session_state.get("lm_opt_run"))
     st.session_state.ds_opt = opt  # for the Restore / Use optimized structure buttons
+    if result is not None and opt is not None and opt["run_path"] == str(result["path"]):
+        use_optimization_forces(result, opt)  # runs of before did not save them as the run's forces
 else:
     result = st.session_state.get("ds_result")
     opt = st.session_state.get("ds_opt")
@@ -998,11 +1026,16 @@ trajectory_shown = opt is not None and atoms is not None and opt["final_xyz"] ==
 
 
 # ---------------------------------------------------------------- 3D view
+def force_arrow_scale(largest, size):
+    """Å per eV/Å. The largest force sets the scale, unless it is so small that its arrow should look small too."""
+    return 0.65 * size * float(st.session_state.ds_arrow_scale) / max(largest, FULL_FORCE_ARROW)
+
+
 def force_arrows(positions, forces, scale, prefix="F"):
     arrows, labels = [], []
     for index, (position, force) in enumerate(zip(positions, forces)):
         norm = float(np.linalg.norm(force))
-        if norm > 1e-10 and scale > 0:
+        if norm >= MIN_FORCE_ARROW:
             end = position + force * scale
             arrows.append({"start": position, "end": end, "radius": 0.06})
             labels.append({"pos": end + force / norm * 0.35, "text": f"{prefix}{index + 1}", "size": 15})
@@ -1057,23 +1090,23 @@ with view_col:
             if scf_forces is not None:
                 per_frame[-1] = scf_forces
             largest = max(float(np.linalg.norm(f, axis=1).max()) for f in per_frame)
-            scale = 0.65 * size * float(st.session_state.ds_arrow_scale) / largest if largest > 1e-10 else 0.0
+            scale = force_arrow_scale(largest, size)
             layers.append({"id": "forces", "label": "Forces",
                            "frames": [force_arrows(frame["positions"], f, scale) for frame, f in zip(path, per_frame)]})
         elif scf_forces is not None:
             largest = float(np.linalg.norm(scf_forces, axis=1).max()) if len(scf_forces) else 0.0
-            scale = 0.65 * size * float(st.session_state.ds_arrow_scale) / largest if largest > 1e-10 else 0.0
-            layers.append({"id": "forces", "label": "Forces", **force_arrows(atoms.positions, scf_forces, scale)})
+            if largest >= MIN_FORCE_ARROW:  # no button for a layer without arrows
+                layers.append({"id": "forces", "label": "Forces",
+                               **force_arrows(atoms.positions, scf_forces, force_arrow_scale(largest, size))})
         if result is not None and result["dipole"] is not None:
             dipole = np.asarray(result["dipole"]) * AU_TO_DEBYE
             magnitude = float(np.linalg.norm(dipole))
-            arrows, labels = [], []
-            if magnitude > 1e-10:
+            if magnitude >= MIN_DIPOLE_ARROW:
                 center = atoms.positions.mean(axis=0)
                 vector = dipole / magnitude * size
-                arrows.append({"start": center, "end": center + vector, "radius": 0.08, "color": "#f2a541"})
-                labels.append({"pos": center + vector * (1 + 0.45 / np.linalg.norm(vector)), "text": "μ", "size": 22, "color": "#f2a541"})
-            layers.append({"id": "dipole", "label": "Dipole", "arrows": arrows, "labels": labels})
+                layers.append({"id": "dipole", "label": "Dipole",
+                               "arrows": [{"start": center, "end": center + vector, "radius": 0.08, "color": "#f2a541"}],
+                               "labels": [{"pos": center + vector * (1 + 0.45 / np.linalg.norm(vector)), "text": "μ", "size": 22, "color": "#f2a541"}]})
         if charge_method is not None:
             layers.append(charge_layer(result["charges"], charge_method))
         if localization is not None:
@@ -1310,7 +1343,7 @@ with work_col:
                                      if deployment.hosted() else "The optimization stops after this many cycles, converged or not.")
             st.caption(OPTIMIZER_HELP[st.session_state.ds_optimizer]
                        + (f" The hosted app allows {MAX_OPTIMIZATION_CYCLES} cycles and {deployment.HOSTED_LIMITS['basis_functions']} "
-                          f"basis functions; [run the GUI locally]({GUI_GITHUB_URL}) for longer optimizations." if deployment.hosted() else ""))
+                          f"basis functions; [run the GUI locally]({GUI_GITHUB_URL}) (`{deployment.INSTALL_COMMAND}`) for longer optimizations." if deployment.hosted() else ""))
             if multiplicity is None:
                 st.caption("The SCF finds the multiplicity for the starting structure, and every step of the path keeps it.")
         also_choices = ["Forces", "Dipole", "HOMO & LUMO", "Density", *(["Spin density"] if spin_polarized else []),
@@ -1437,7 +1470,7 @@ with work_col:
             else:
                 st.warning(f"Not converged within {opt['settings']['max_cycles']} cycles (target {target:.3f} eV/Å). "
                            "Start a new optimization from this structure"
-                           + (f", or [run the GUI locally]({GUI_GITHUB_URL}) for more cycles." if deployment.hosted() else
+                           + (f", or [run the GUI locally]({GUI_GITHUB_URL}) (`{deployment.INSTALL_COMMAND}`) for more cycles." if deployment.hosted() else
                               ", or raise *Max cycles* under *3 · Run*."))
             if not trajectory_shown:
                 st.caption(":material/info: The current molecule is not this optimization's result, so the 3D view does not show its path.")
@@ -1861,15 +1894,18 @@ with work_col:
             st.dataframe(table, hide_index=True, use_container_width=True)
             left, right = st.columns([3, 1], vertical_alignment="bottom")
             left.slider("Arrow scale in the 3D view", 0.2, 2.0, step=0.1, key="ds_arrow_scale", on_change=_store, args=("ds_arrow_scale",))
-            if LOCAL:
+            if LOCAL and (result["path"] / "forces.csv").is_file():
                 with right:
                     local_mode.file_buttons(result["path"] / "forces.csv", "forces_csv", columns=[st.container()])
             else:
                 right.download_button("CSV", table.to_csv(index=False), "forces.csv", "text/csv", icon=":material/download:", use_container_width=True)
-            if np.linalg.norm(forces, axis=1).max() > 1e-10:
-                st.caption("Each arrow starts at its atom and points along its force. All arrows share one display scale, so their relative lengths reflect force magnitudes. F1, F2, … follow the atom order above. Adjusting the scale does not recalculate forces.")
+            if np.linalg.norm(forces, axis=1).max() * HA_PER_BOHR_TO_EV_PER_ANG >= MIN_FORCE_ARROW:
+                st.caption("Each arrow starts at its atom and points along its force. All arrows share one display scale, so their relative lengths reflect force magnitudes. When every force is below 0.1 eV/Å (0.0019 Ha/Bohr), the arrows shrink with the forces; a force below 0.001 eV/Å (0.00002 Ha/Bohr) gets no arrow. F1, F2, … follow the atom order above. Adjusting the scale does not recalculate forces.")
             else:
-                st.caption("All forces are effectively zero; no direction arrows are shown.")
+                st.caption("All forces are effectively zero (below 0.001 eV/Å, or 0.00002 Ha/Bohr), so no arrows are drawn.")
+            if result.get("forces_source") == "optimization":
+                st.caption(f":material/route: From the last step of the geometry optimization, which calculated them at this structure. The largest "
+                           f"is {np.linalg.norm(forces, axis=1).max() * HA_PER_BOHR_TO_EV_PER_ANG:.4f} eV/Å.")
             if settings["dispersion"]:
                 st.caption("The forces include the D3 dispersion contribution.")
             with st.expander("How forces are calculated"):
@@ -1888,10 +1924,10 @@ with work_col:
             st.dataframe(pd.DataFrame({"Component": ["X", "Y", "Z"], "Dipole (Debye)": dipole}), hide_index=True, use_container_width=True)
             if result["settings"].get("charge"):
                 st.caption(":orange[The dipole moment of an ion depends on the origin of the coordinates; here it is that of the XYZ file.]")
-            if np.linalg.norm(dipole) > 1e-10:
+            if np.linalg.norm(dipole) >= MIN_DIPOLE_ARROW:
                 st.caption("In the 3D view the orange μ arrow starts at the centre of the atoms and points from negative toward positive charge; its length is scaled for visibility.")
             else:
-                st.caption("The dipole is effectively zero, so it has no defined direction.")
+                st.caption("The dipole is effectively zero (below 0.001 Debye), so it has no meaningful direction and no arrow is drawn.")
             with st.expander("How the dipole moment is calculated"):
                 st.latex(r"\boldsymbol{\mu} = \sum_A Z_A\mathbf{R}_A - \int \mathbf{r}\,\rho(\mathbf{r})\,d^3r")
                 st.latex(r"\mu_\alpha = \sum_A Z_A R_{A\alpha} - \sum_{ij} D_{ji}\langle\chi_i|r_\alpha|\chi_j\rangle, \qquad \alpha\in\{x,y,z\}")

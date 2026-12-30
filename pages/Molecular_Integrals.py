@@ -287,7 +287,7 @@ if st.button("🧮 Calculate Integrals", type="primary", use_container_width=Tru
         cap = deployment.limit("integral_basis_functions")
         if cap is not None and n_basis > cap:
             st.error(f"❌ This system has {n_basis} basis functions; the hosted app allows {cap} on this page. Please use a "
-                     "smaller basis set or fewer atoms, or run the GUI on your own computer, where there is no limit.")
+                     "smaller basis set or fewer atoms, or run the GUI on your own computer (`pip install pyfock-gui`), where there is no limit.")
             os.unlink(xyz_file)
             st.stop()
         

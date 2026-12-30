@@ -33,7 +33,6 @@ MAX_OPTIMIZATION_CYCLES = 10  # the hosted app's limit (deployment.HOSTED_LIMITS
 # gradient is unavailable, and only warns. The GUI optimizes with analytical forces only, so the warning
 # is raised as an error instead, before any finite-difference SCF runs.
 NUMERICAL_FALLBACK = "Analytical gradients are not available"
-EV_PER_HARTREE = 27.211386245988
 
 OPTIMIZERS = {
     "BFGS": BFGS,
@@ -223,6 +222,28 @@ def run_optimization(settings, on_step=None):
         "trajectory_extxyz": frames_to_extxyz(frames),
         "optimizer_log": optimizer_log.getvalue(),
     }
+
+
+def to_hartree(energy_ev):
+    """An energy of PyFockCalculator in Hartree, with the calculator's own factor.
+
+    That factor differs from the CODATA value of the pages by 2e-6, which is 2e-4 Ha for the energy of water."""
+    from pyfock import Data
+    return energy_ev / Data.au2eVFactor
+
+
+def final_forces(opt, energy_ha, multiplicity, conv_crit):
+    """The forces (Ha/Bohr) at the optimized structure, which the last step of the optimization calculated.
+
+    The other arguments describe the converged SCF done there with the same settings. If it found another electronic
+    state than the optimization (another multiplicity or energy), the forces are not its own: None."""
+    from pyfock import Data
+    last = opt["frames"][-1]
+    if opt.get("multiplicity") not in (None, multiplicity):
+        return None
+    if abs(to_hartree(last["energy_ev"]) - energy_ha) > max(1e-5, 10 * float(conv_crit)):
+        return None
+    return np.asarray(last["forces_ev"], dtype=float) * Data.Bohr2AngsFactor / Data.au2eVFactor
 
 
 def build_reproduction_script(

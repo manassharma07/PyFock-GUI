@@ -15,6 +15,7 @@ it exists, so the GUI can show progress, and a run that is stopped halfway keeps
     localized_orbitals/              for each scheme, a table of its orbitals (.csv) and their coefficients (.npz)
     optimization/                    for a geometry optimization: progress.json after every cycle,
                                      then the structures, trajectory, logs and optimization.json
+                                     (the forces of its last step also become the run's forces.csv)
 
 A job is one of three kinds: "scf" (SCF, then the properties asked for), "optimize" (a geometry
 optimization, then the SCF and properties at the optimized structure) and "properties" (more
@@ -217,6 +218,16 @@ def _symbols(record):
     return projects._atoms(record["settings"]["xyz_content"]).get_chemical_symbols()
 
 
+def optimization_forces(run_dir, record):
+    """The forces that this run's geometry optimization left at the final structure (None without one)."""
+    data = projects.read_json(Path(run_dir) / "optimization" / "optimization.json")
+    if not isinstance(data, dict) or not record["converged"]:
+        return None
+    from geometry_optimization import final_forces
+    return final_forces(data, record["total_energy_Ha"], (record.get("spin") or {}).get("multiplicity", 1),
+                        record["settings"]["conv_crit"])
+
+
 def run_properties(run_dir, record, tasks, source, use_gpu):
     """Compute each task, saving it (and results.json) as soon as it is ready. A failure is noted
     in results.json "errors" and the other tasks still run."""
@@ -245,9 +256,15 @@ def run_properties(run_dir, record, tasks, source, use_gpu):
                 label = "Calculating forces"
                 if not record["converged"]:
                     raise ValueError("forces need a converged SCF")
-                live = source.get(need_scf=True)
-                with capture(log, label):
-                    forces = np.asarray(calculation_workflow.calculate_forces(live), dtype=float)
+                forces = optimization_forces(run_dir, record)
+                if forces is not None:
+                    record["forces_source"] = "optimization"
+                    with capture(log, "Forces"):
+                        print("Taken from the last step of the geometry optimization, which calculated them at this structure.")
+                else:
+                    live = source.get(need_scf=True)
+                    with capture(log, label):
+                        forces = np.asarray(calculation_workflow.calculate_forces(live), dtype=float)
                 record["forces_Ha_per_Bohr"] = forces.tolist()
                 symbols = _symbols(record)
                 table = pd.DataFrame(forces, columns=["Fx (Ha/Bohr)", "Fy (Ha/Bohr)", "Fz (Ha/Bohr)"])
@@ -315,11 +332,12 @@ def scf_job(run_dir, job, settings=None):
     result["gpu_requested"] = gpu
     record = scf_record(result)
     save_scf(run_dir, result, record)
-    if not record["converged"] and any(t["kind"] == "forces" for t in spec.get("tasks", [])):
+    tasks = list(spec.get("tasks", []))
+    if not record["converged"] and any(t["kind"] == "forces" for t in tasks):
         record["errors"].append({"task": "forces", "message": "Forces were skipped: they need a converged SCF."})
-        tasks = [t for t in spec.get("tasks", []) if t["kind"] != "forces"]
-    else:
-        tasks = spec.get("tasks", [])
+        tasks = [t for t in tasks if t["kind"] != "forces"]
+    elif optimization_forces(run_dir, record) is not None:
+        tasks.insert(0, {"kind": "forces"})  # known already, so saved without being asked for
     run_properties(run_dir, record, tasks, Source(run_dir, record, settings, gpu, live=result), gpu)
 
 

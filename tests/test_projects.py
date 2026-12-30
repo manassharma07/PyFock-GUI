@@ -231,6 +231,14 @@ class RunnerTest(unittest.TestCase):
         for name in ("trajectory.extxyz", "optimized_structure.xyz", "optimize.py", "progress.json", "start_structure.xyz"):
             self.assertTrue((folder / "optimization" / name).is_file(), name)
         compile((folder / "optimization" / "optimize.py").read_text(), "optimize.py", "exec")
+        # The forces of its last step are the run's forces.
+        record = json.loads((folder / "results.json").read_text())
+        self.assertEqual(record["forces_source"], "optimization")
+        self.assertEqual(record["actions"], [{"kind": "forces"}])
+        largest = np.linalg.norm(record["forces_Ha_per_Bohr"], axis=1).max()
+        self.assertAlmostEqual(largest * 51.4221, opt["records"][-1]["Maximum Force (eV/Å)"], places=5)
+        self.assertAlmostEqual(run["summary"]["max_force_Ha_per_Bohr"], largest)
+        self.assertEqual(len((folder / "forces.csv").read_text().splitlines()), 4)
 
 
 FAKE_RUNNER = textwrap.dedent('''
@@ -413,6 +421,38 @@ class HomeProjectsTest(unittest.TestCase):
     def has_results(self, app):
         return any(m.label == "Total energy" for m in app.metric)
 
+    def method(self, app):
+        return tuple(app.session_state[key] for key in ("ds_xc", "ds_basis", "ds_aux"))
+
+    def test_the_default_method_and_projects_from_before_it(self):
+        """New projects start with B3LYP/def2-TZVP; one whose runs used the former defaults still opens with its results."""
+        new, former = ("B3LYP", "def2-TZVP", "def2-universal-jkfit"), ("LDA", "sto-3g", "def2-universal-jfit")
+        meta = Path(self.folder.name) / "projects" / "Scratch" / "project.json"
+        with patch("calculation_workflow.run_scf", side_effect=fake_scf):
+            app = AppTest.from_file(PAGE).run(timeout=60)
+            self.assertFalse(app.exception, app.exception)
+            self.assertEqual(self.method(app), new)
+            self.button(app, "Run SCF").click().run()
+            settings = self.runs()[0]["settings"]
+            self.assertEqual((settings["xc_functional"], settings["basis_set"], settings["auxbasis"]), new)
+            app = AppTest.from_file(PAGE).run(timeout=60)  # the GUI started again
+            self.assertEqual(self.method(app), new)
+            self.assertTrue(self.has_results(app))
+
+            # As an earlier version left it: a run with the defaults of then, and a state that does not name them.
+            for key, value in zip(("ds_xc", "ds_basis"), former):
+                next(w for w in app.selectbox if w.key == key).set_value(value).run()
+            self.assertEqual(self.method(app), former)
+            self.button(app, "Run SCF").click().run()
+            self.assertFalse(app.exception, app.exception)
+            saved = json.loads(meta.read_text())
+            for key in ("ds_xc", "ds_basis", "ds_aux"):
+                del saved["state"][key]
+            meta.write_text(json.dumps(saved))
+            app = AppTest.from_file(PAGE).run(timeout=60)
+            self.assertEqual(self.method(app), former)
+            self.assertTrue(self.has_results(app))
+
     def test_runs_are_saved_shown_again_and_never_overwritten(self):
         with patch("calculation_workflow.run_scf", side_effect=fake_scf) as scf, \
              patch("calculation_workflow.calculate_dipole", return_value=np.array([0.0, 0.0, 0.7])) as dipole:
@@ -441,7 +481,7 @@ class HomeProjectsTest(unittest.TestCase):
             next(w for w in app.selectbox if w.label == "Basis set").set_value("6-31G").run()
             self.assertFalse(self.has_results(app))
             self.assertTrue(any("No run in **Scratch**" in c.value for c in app.caption))
-            next(w for w in app.selectbox if w.label == "Basis set").set_value("sto-3g").run()
+            next(w for w in app.selectbox if w.label == "Basis set").set_value("def2-TZVP").run()
             self.assertTrue(self.has_results(app))
             self.assertEqual(scf.call_count, 2)
 
@@ -505,6 +545,17 @@ class HomeProjectsTest(unittest.TestCase):
             self.assertTrue(self.has_results(app))
             self.assertTrue(any(c.value.startswith(":material/route: The view holds the optimization path") for c in app.caption))
             self.assertTrue(any(b.label == "Restore starting structure" for b in app.button))
+            self.assertFalse(any(b.label == "Compute forces" for b in app.button))
+            # Runs of earlier versions have the forces only in the optimization's own file. They are shown all the same.
+            results = Path(run["path"]) / "results.json"
+            record = dict(json.loads(results.read_text()), forces_Ha_per_Bohr=None, actions=[])
+            del record["forces_source"]
+            results.write_text(json.dumps(record))
+            (results.parent / "forces.csv").unlink()
+            app.run()
+            self.assertFalse(app.exception, app.exception)
+            self.assertFalse(any(b.label == "Compute forces" for b in app.button))
+            self.assertTrue(any("From the last step of the geometry optimization" in c.value for c in app.caption))
             self.button(app, "Restore starting structure").click().run()
             self.assertEqual(app.session_state.ds_molecule, "Water")
             self.assertFalse(self.button(app, "Use optimized structure").disabled)

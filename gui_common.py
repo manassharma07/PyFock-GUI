@@ -200,6 +200,18 @@ def render_local_settings():
     st.sidebar.markdown("---")
 
 
+def render_install_note():
+    """On the hosted app: how to get the GUI onto your own computer."""
+    import deployment
+    if not deployment.hosted():
+        return
+    st.sidebar.markdown("### :material/install_desktop: Run it on your computer")
+    st.sidebar.code(f"{deployment.INSTALL_COMMAND}\npyfock-gui", language="bash")
+    st.sidebar.caption("Needs Python 3.11 or newer; the second command starts the GUI. There it has no limits on system size, "
+                       "SCF iterations or optimization cycles, can use all your CPU cores and saves your calculations in projects.")
+    st.sidebar.markdown("---")
+
+
 def calculation_turn(area, first=False):
     """This visitor's turn to calculate (shared_server.Turn), with a message in area while others calculate.
     Locally there is no limit."""
@@ -236,6 +248,7 @@ def render_sidebar():
     render_project_links()
     require_pyfock()
     render_local_settings()
+    render_install_note()
 
     st.sidebar.markdown("### About PyFock")
     st.sidebar.markdown(

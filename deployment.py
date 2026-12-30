@@ -27,6 +27,9 @@ CUBE_RESOLUTION_MAX = {"hosted": 50, "local": 120}
 XC_POINTS = {"hosted": [250, 500, 1000, 2000, 4000],
              "local": [250, 500, 1000, 2000, 4000, 8000, 16000, 32000, 64000]}
 LOCAL_OPTIMIZATION_CYCLES = 100        # the default for "Max cycles" when running locally
+# The functional and basis set the Home page starts with: quick ones on the hosted app's single core.
+DEFAULT_METHOD = {"hosted": ("LDA", "sto-3g"), "local": ("B3LYP", "def2-TZVP")}
+INSTALL_COMMAND = "pip install pyfock-gui"  # the GUI for the user's own computer
 
 
 @functools.lru_cache(maxsize=None)
@@ -92,4 +95,4 @@ def check_size(count, name="basis_functions", what="basis functions"):
     cap = limit(name)
     if cap is not None and count > cap:
         raise ValueError(f"This system has {count} {what}; the hosted app allows {cap}. Use a smaller molecule or "
-                         f"basis set, or run the GUI on your own computer, where there is no limit.")
+                         f"basis set, or run the GUI on your own computer ({INSTALL_COMMAND}), where there is no limit.")

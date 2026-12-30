@@ -56,6 +56,8 @@ class HomeModesTest(unittest.TestCase):
     def test_hosted_app_keeps_its_limits(self):
         app = AppTest.from_file(PAGE).run(timeout=60)
         self.assertIsNone(self.slider(app, "CPU cores"))
+        self.assertEqual((app.session_state.ds_xc, app.session_state.ds_basis), ("LDA", "sto-3g"))
+        self.assertTrue(any("pip install pyfock-gui" in c.value for c in app.sidebar.code))
         self.assertEqual(next(n for n in app.number_input if n.label == "Max iterations").max, 50)
         next(r for r in app.radio if r.label == "Task").set_value("Optimize geometry").run()
         cycles = next(n for n in app.number_input if n.label == "Max cycles")
@@ -71,6 +73,8 @@ class HomeModesTest(unittest.TestCase):
             self.assertFalse(app.exception)
             cores = self.slider(app, "CPU cores")
             self.assertEqual((cores.value, cores.max), (4, 8))
+            self.assertEqual((app.session_state.ds_xc, app.session_state.ds_basis), ("B3LYP", "def2-TZVP"))
+            self.assertFalse(any("pip install pyfock-gui" in c.value for c in app.sidebar.code))  # it is installed already
             self.assertTrue(unlimited(next(n for n in app.number_input if n.label == "Max iterations").max))
 
             cores.set_value(6).run()
