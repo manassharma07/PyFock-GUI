@@ -29,7 +29,7 @@ classifiers = [
 requires-python = ">=3.11"
 dependencies = [
     "pyfock>=0.3.1",        # the same as REQUIRED_PYFOCK in gui_common.py
-    "streamlit>=1.45",
+    "streamlit>=1.45,<1.70",  # the pages use use_container_width, which a later Streamlit will remove
     "pywebview>=5.4",       # the window; without it (or its system libraries) the GUI opens in the browser
     "ase",
     "dftd3",
