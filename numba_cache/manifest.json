@@ -2,14 +2,14 @@
   "platform": "Linux-x86_64",
   "python": "3.12",
   "numba": "0.68.1",
-  "pyfock": "0.2.9",
+  "pyfock": "0.3.1",
   "cpu_name": "generic",
-  "files": 598,
-  "kernels": 309,
-  "unpacked_bytes": 95442822,
-  "archive_sha256": "9fbed91732534fe3506418fa8d4ec94a1941d3258239e2d6d34ad47787f20541",
+  "files": 653,
+  "kernels": 339,
+  "unpacked_bytes": 98758328,
+  "archive_sha256": "55018d5775e807785a804487e868e3889a28272276fc1e8470a18d5dbedbb83f",
   "parts": [
     "pyfock_kernels.tar.xz.part00"
   ],
-  "built": "2026-12-29 07:16 UTC"
+  "built": "2026-12-30 10:02 UTC"
 }

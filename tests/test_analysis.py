@@ -319,7 +319,10 @@ class PageTest(unittest.TestCase):
 
     def test_selecting_a_row_draws_that_orbital(self):
         app = self.run_scf(["Bonds & lone pairs"])
-        key = next(k for k in app.session_state.filtered_state if str(k).startswith("ds_loc_table_"))
+        # The table's key is the end of its id; which attributes of the session state a test sees depends on Streamlit's version.
+        ids = [frame.proto.id for frame in app.dataframe if "ds_loc_table_" in frame.proto.id]
+        self.assertEqual(len(ids), 1)
+        key = ids[0][ids[0].index("ds_loc_table_"):]
         source = Path(PAGE).read_text()
         body = source[source.index("def draw_localized("):source.index("def queue_run(")]
         queued = []
