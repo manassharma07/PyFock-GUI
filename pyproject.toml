@@ -12,7 +12,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pyfock-gui"
-version = "0.1.0"
+version = "0.2.0"
 description = "Graphical interface for PyFock: interactive Gaussian-basis DFT calculations on your own computer"
 readme = "README.md"
 license = "MIT"
